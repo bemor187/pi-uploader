@@ -1,85 +1,159 @@
-# HANDOFF — Pi stack to "fully working"
+# HANDOFF — Pi stack: finish Phase 1, then build Phase 2
 
 Any agent (Claude Code, Grok, Garlic, overseer) picking this up: **read this file, then run the loop.** Don't ask the user for steps you can do yourself.
 
 ## The loop
 
 ```
-1. ./scripts/goals.sh              # from the MSI (Git Bash/WSL) or any Pi; read-only
-2. Take the FIRST failing goal in the table below.
-3. Do its "Fix" (SSH: ssh bemor@<host>; Tailscale SSH, no keys).
-4. ./scripts/goals.sh <G#>         # verify that goal now passes. If not, debug; max 3 tries, then log it under Blockers.
-5. Update this file: tick the box, add a dated line to Log, commit + push.
-6. Repeat until goals.sh prints ALL GOALS PASS.
+1. git pull && ./scripts/goals.sh   # from the MSI (Git Bash/WSL) or any Pi; read-only
+2. Phase 1: take the FIRST failing G-goal. Once goals.sh prints ALL GOALS PASS, take the
+   FIRST unticked task in the FIRST unfinished Phase 2 loop (L0, L1, L2 ...).
+3. Do it (SSH: ssh bemor@<host>; Tailscale SSH, no keys, no browser check).
+4. Run that item's Check. If it fails, debug; max 3 tries, then log it under Blockers and move on.
+5. Tick the box, add a dated line to Log, commit + push.
+6. When every task in a loop is ticked and its Exit check passes, tick the loop's milestone line.
 ```
 
-Stop and hand to the user only for the steps marked **HUMAN**. Give them the exact URL or instruction, wait, then re-run that goal. Ask before anything destructive: reflashing, deleting data, `ufw` changes or overwriting `/etc/uploader.env`.
+Stop and hand to the user only for steps marked **HUMAN** or **OK** (needs their yes). Give them the exact command, URL or instruction, wait, then re-run the check.
+Always ask before anything destructive: reflashing, deleting data, `ufw` changes, overwriting `/etc/uploader.env` (back it up first: `sudo cp /etc/uploader.env /etc/uploader.env.bak-$(date +%Y%m%d-%H%M)`).
+Real posts are public (or Only me on TikTok). Make a test post only with the user's **OK**, and tell them which job to delete.
 
-## State at handoff (2026-11-22 21:55)
+### Phase 2 rules
+- One branch + PR per loop (`loop/L4-upload-page`, etc.). Merge, then deploy with `ssh bemor@<host> 'sudo ~/pi-uploader/scripts/update.sh'` on each affected Pi.
+- Each loop's first task adds its Exit check to `scripts/goals.sh` as `P<n>` (P0, P1 ...), so `goals.sh P4` verifies loop L4. goals.sh stays read-only.
+- New settings go in `uploader.env.example` and the README, with a safe default (off).
+- Secrets live only in `/etc/uploader.env` on each Pi. Never commit tokens.
 
-Working end to end: brain, tiktok (posts as the account default, caption + visibility verified), clapper (Pixel; about 7.5 min per post), web, overseer (ntfy alerts, MSI Ollama agent, nightly backups).
-New tonight: **overseer watches the fleet over SSH** (`overseer/fleet.py`: `ssh:`/`os:`/`login:` checks, `GET /fleet`, `POST /fleet/<host>/<action>`); it can use **OpenAI-compatible agents** too. The **e-paper status screen** code is done, but the panel hardware is stuck (`docs/epaper.md`).
-Every reachable Pi runs 19852ab.
-**Left: insta (offline again, power), Instagram login + test Reel, clapper SSH, SSH hardening. Also replace weak power supplies.**
+## State at handoff (2026-11-28 18:30)
 
-## Next steps (do in order)
+All 6 Pis are up on proper power supplies (`throttled=0` everywhere). overseer reaches every Pi over SSH and every role service is active with no failed units.
+**Working:** brain, tiktok (logged in; 2 test posts done), clapper lane (1 test post done), web + PI//GRID dashboard (queue and fleet metrics now visible), overseer (ntfy alerts, MSI and local Ollama agents, fleet checks).
+**Not working:** insta not logged in (G6), clapper `/check` returns HTTP 500 because ADB doesn't see the Pixel (G7), tiktok and web backups are 134 h old, garlic (PS4) unreachable (fine if it's off).
 
-1. `git pull && ./scripts/goals.sh`. Expect failures only from **insta** (G1 G2 G3 G6 G8 G9), plus G4 (under-voltage flags) and G10.
-2. **HUMAN — insta power.** insta went dark twice on 2026-11-22: 15:41, and again about 1.5 h after the 20:03 power-cycle. Probably its power supply or cable (see the under-voltage blocker). Ask the user to swap its supply or cable, then power it on. Then `./scripts/goals.sh G1`, `G2`, `G3`, and `ssh bemor@insta 'sudo ~/pi-uploader/scripts/update.sh'` (it's behind; G8).
-3. Instagram login, done from the PC because Meta rejects logins made on the Pi. Playwright + Chromium are **already installed on the MSI**.
-   - **HUMAN:** the user runs `cd D:\pi-uploader\pi-uploader; python scripts\export-login.py insta` in their own PowerShell (it needs Enter typed in its window). They log in, approve any "was this you?", and press Enter. The script copies the session to `insta:~/uploader-state/insta-state.json`.
-   - verify with `./scripts/goals.sh G6`. If it's still `logged_in: false` or checkpointed: open `http://insta:8100/login?token=<LANE_TOKEN>` for the user to clear the challenge, then `/login/done`.
-4. G9 insta: **ask the user's OK first** (an Instagram Reel can't be posted privately; the user deletes it after). Then:
-   `curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" -F file=@test.mp4 -F "caption=pipeline test" -F platform=insta`
-   and poll `/status/<job_id>` until done. Debug failures from `~/uploader-work/debug/` on insta.
-5. Clapper SSH: ask the user to OK either `sudo tailscale set --ssh=false` on clapper or a tailnet ACL with `accept` instead of `check` for the Pis. Apply it and confirm `ssh bemor@clapper` works without re-auth. (overseer itself reached clapper fine over Tailscale SSH on 2026-11-22.)
-6. G10: on each Pi, `sudo ~/pi-uploader/scripts/harden-ssh.sh --tailscale`. Confirm a fresh `ssh bemor@<host>` works **before** moving to the next Pi, and do clapper last. **Also confirm overseer can still SSH to every Pi afterwards** (`POST /fleet/<host>/status`), since fleet.py depends on it. Then `./scripts/goals.sh` should show ALL GOALS PASS.
-7. **HUMAN — power supplies.** Under-voltage was seen on brain, tiktok, clapper and overseer (tiktok "under-voltage NOW" at about 20:02). Official 5V/3A for a Pi 4, 5V/5A (27W) for the Pi 5. G4 stays red until the flags clear (a reboot after swapping).
-8. **e-paper: blocked on hardware.** The full record and the resume steps are in **`docs/epaper.md`**. HUMAN: clean `sudo poweroff`, reseat the ribbon, check the switches, ideally send a photo of the board. Then run the test command in that doc, and `sudo systemctl enable --now overseer-epaper`.
-9. Optional: shorten Clapper's optional confirmation wait (it runs out its full 300 s on every post) in `lanes/clapper/` config, then do one more clapper test post with the user's OK.
-10. Optional: turn on `AUTO_RESTART=1` in overseer's env once the user is comfortable with it (see README §4b).
-11. **Power control is parked**; the notes are in `docs/power-control.md` (watchdog, GPIO reset/relay, smart plugs). Resume only when the user asks.
-12. Don't build without the user's answer (see Open decisions): a Facebook lane, or Postiz.
+Fixed today (2026-11-28; details in Log): overseer `LANE_TOKEN` didn't match brain's; web was missing `API_TOKEN`/`TASK_TOKEN` and nginx hadn't been reloaded; the tailnet SSH rule was "check" mode, which blocked overseer's unattended SSH.
 
-## Goals (in order)
+## Phase 1 goals (in order)
 
 | ✓ | Goal | Verify | Fix |
 |---|---|---|---|
-| [x] | G1 All 6 Pis on Tailscale + SSH | `goals.sh G1` | Done 2026-11-22 (user) |
-| [x] | G2 Each role's services installed + active | `goals.sh G2` | Re-run bootstrap on that Pi (README §1, §4b). Lanes need brain's `LANE_TOKEN`, overseer needs brain's `API_TOKEN` (`sudo grep TOKEN /etc/uploader.env` on brain) |
-| [x] | G3 brain reaches all lanes (fails while insta is offline) | `goals.sh G3` | `journalctl -u uploader-lane@<lane>`; check `LANE_*` URLs in brain's env |
-| [x] | G4 overseer green + ntfy alerts | `goals.sh G4` | Set `ALERT_URL=https://ntfy.sh/<random topic>` in overseer's `/etc/uploader.env`, `sudo systemctl restart overseer`, tell the user the topic so they can subscribe |
-| [x] | G5 overseer can use the MSI's Ollama | `goals.sh G5` | On the MSI: `setx OLLAMA_HOST 0.0.0.0`, restart Ollama, allow port 11434 on Tailscale in Windows Firewall |
-| [ ] | G6 TikTok ✓ + Instagram logged in — **HUMAN** | `goals.sh G6` | Meta rejects logins made on the Pi ("wrong password"), so log in from the PC: on the MSI run `python scripts/export-login.py insta` (same for `tiktok` if needed). The user logs in in the window it opens; the script copies the session to the Pi. Fallback: `http://<lane>:8100/login?token=<LANE_TOKEN>` |
-| [x] | G7 Pixel on clapper — **HUMAN** | `goals.sh G7` | User plugs in the Pixel 3a and accepts USB debugging; then calibrate (README §3) |
-| [x] | G8 PR #2 merged + deployed | `goals.sh G8` | Merge PR #2 (`check-update-recover`), then on each Pi: `~/pi-uploader/scripts/update.sh` |
-| [ ] | G9 One successful upload per lane (tiktok ✓ clapper ✓, insta left) | `goals.sh G9` | `POST http://brain/upload` a short test video per platform (README §4); watch `/jobs` |
-| [ ] | G10 Password SSH off — do last | `goals.sh G10` | `sudo ~/pi-uploader/scripts/harden-ssh.sh --tailscale` on each Pi, only after G1–G9 pass **and** the clapper SSH blocker is settled (`--tailscale` closes LAN port 22, which is clapper's current workaround) |
+| [x] | G1 All 6 Pis on Tailscale + SSH | `goals.sh G1` | Done. The tailnet SSH rule is now `accept` (no browser check) between the user's own devices. |
+| [x] | G2 Each role's services installed + active | `goals.sh G2` | Re-run bootstrap on that Pi (README §1, §4b). |
+| [x] | G3 brain reaches all lanes | `goals.sh G3` | `journalctl -u uploader-lane@<lane>`; check `LANE_*` URLs in brain's env. |
+| [x] | G4 overseer green + ntfy alerts | `goals.sh G4` | `ALERT_URL` in overseer's env, `sudo systemctl restart overseer`. |
+| [x] | G5 overseer can use the MSI's Ollama | `goals.sh G5` | MSI: `setx OLLAMA_HOST 0.0.0.0`, restart Ollama, allow 11434 on Tailscale. |
+| [ ] | G6 TikTok ✓ + Instagram logged in — **HUMAN** | `goals.sh G6` | On the MSI the user runs `cd D:\pi-uploader\pi-uploader; python scripts\export-login.py insta`, logs in, presses Enter. Fallback: `http://insta:8100/login?token=<LANE_TOKEN>`. |
+| [ ] | G7 Pixel on clapper — **HUMAN** (regressed 2026-11-28) | `goals.sh G7` | The user plugs the Pixel 3a into clapper, unlocks it and accepts "Allow USB debugging". Then `ssh bemor@clapper adb devices` shows `device`. |
+| [x] | G8 PR #2 merged + deployed | `goals.sh G8` | `~/pi-uploader/scripts/update.sh` on each Pi. |
+| [ ] | G9 One successful upload per lane (tiktok ✓ clapper ✓, insta left) — **OK** | `goals.sh G9` | After G6: `curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" -F file=@test.mp4 -F "caption=pipeline test" -F platform=insta`, poll `/status/<job_id>`. The user deletes the Reel after. |
+| [ ] | G10 Password SSH off — do last | `goals.sh G10` | `sudo ~/pi-uploader/scripts/harden-ssh.sh --tailscale` on each Pi, one at a time; confirm a fresh `ssh bemor@<host>` works and overseer `ssh:<host>` stays green before the next. |
+
+Milestone **M1 "Stack fully green"** = Phase 1 goals all pass + loop L0 + loop L1. → [ ]
+
+## Phase 2 loops
+
+Each loop: tasks in order, a **Check** per task, an **Exit** check for the loop. Milestones group the loops.
+
+### L0 — Housekeeping (M1)
+- [ ] **L0.1** Fix `scripts/web-hub.sh`: it says it reloads nginx but never does. After writing the includes, run `nginx -t && systemctl reload nginx`. **Check:** change `API_TOKEN` on web, run `sudo ~/pi-uploader/scripts/web-hub.sh`, and `curl -s -o /dev/null -w '%{http_code}' http://web/api/brain/jobs` gives 200 with no manual reload.
+- [ ] **L0.2** README table: web and overseer are **Pi 5 4GB** (moved 2026-11-23). HANDOFF Stack facts: add overseer `100.102.218.55`. **Check:** `grep -n 'Pi 4 4GB' README.md` lists only tiktok, insta, clapper and the spare.
+- [ ] **L0.3** Add `P<n>` support to `scripts/goals.sh` (see Phase 2 rules); P0 = L0.1's check. **Check:** `./scripts/goals.sh P0` prints PASS.
+- **Exit:** `goals.sh P0` passes; README matches the hardware.
+
+### L1 — Finish Phase 1 leftovers (M1)
+- [ ] **L1.1** G6 insta login (HUMAN, above). **Check:** `goals.sh G6`.
+- [ ] **L1.2** G7 Pixel (HUMAN, above). **Check:** overseer `login:clapper` is green on `http://web/api/overseer/health`.
+- [ ] **L1.3** G9 insta test Reel (OK). **Check:** `goals.sh G9`.
+- [ ] **L1.4** Stale backups: `ssh bemor@tiktok 'sudo systemctl start pi-backup.service'`, same on web. **Check:** overseer `backup:tiktok` and `backup:web` green.
+- [ ] **L1.5** Expand overseer's root filesystem (it's a 15 GB image on a 30 GB microSD): `ssh bemor@overseer 'sudo raspi-config nonint do_expand_rootfs && sudo reboot'`. **Check:** `ssh bemor@overseer df -h /` shows about 29G.
+- [ ] **L1.6** G10 hardening (last). **Check:** `goals.sh G10`, and overseer `ssh:*` all green afterwards.
+- **Exit:** `./scripts/goals.sh` prints ALL GOALS PASS.
+
+### L2 — Faster Clapper posts (M2)
+- [ ] **L2.1** In `lanes/clapper/clapper_flow.json`, the optional `confirmation` wait always runs its full 300 s (about 7.5 min per post). Replace it with a check that returns as soon as the feed or profile screen appears after Post, with a 90 s cap. **Check:** walk the flow to the Post screen without posting (as on 2026-11-22) and confirm each step matches.
+- [ ] **L2.2** One real test post (OK). **Check:** the job's `updated - created` is under 180 s, and the post is on the profile.
+- **Exit:** `goals.sh P2` = the last clapper job finished in under 180 s.
+
+### L3 — Self-healing and better alerts (M2)
+- [ ] **L3.1** Turn on `AUTO_RESTART=1` in overseer's env (OK), with a guard of at most 3 restarts per unit per hour, then alert instead. **Check:** `ssh bemor@tiktok sudo systemctl stop uploader-lane@tiktok`, and overseer restarts it within 10 min and sends one ntfy alert.
+- [ ] **L3.2** Make the login alerts actionable: when `login:<lane>` goes red, the ntfy message names the exact fix (the `export-login.py` command for tiktok/insta, "plug in and unlock the Pixel" for clapper). **Check:** temporarily rename insta's state file, wait for the check (or `POST /fleet/insta/check`), restore it, and confirm the alert text.
+- [ ] **L3.3** Heat alert: alert when any `os:<host>` temp is ≥ 80°C or `throttled != 0`. **Check:** unit test with a fake fleet snapshot; the alert fires once, not every cycle.
+- [ ] **L3.4** Alert when a job fails twice in a row on the same lane, including the first line of the error and the job id. **Check:** unit test with fake jobs.
+- **Exit:** `goals.sh P3` = `AUTO_RESTART` on and the last forced lane stop was auto-recovered.
+
+### L4 — Upload page + scheduling (M3)
+- [ ] **L4.1** brain `/upload` accepts an optional `post_at` (ISO time or epoch) and stores it in the existing `not_before` column; the dispatcher already skips jobs until then. **Check:** a job with `post_at` 5 min ahead stays `queued`, then runs within 1 min of that time (use a dry-run lane or a TikTok Only-me post with OK).
+- [ ] **L4.2** nginx on web: `location = /api/brain/upload`, **POST only**, no injected token (the browser sends the user's own `API_TOKEN`), `client_max_body_size 500m`, Funnel requests refused. The existing GET proxies stay read-only. **Check:** with no token, POST returns 401; GET returns 405.
+- [ ] **L4.3** `web/site/upload/index.html`: drop a video, caption, platform checkboxes (multi-platform already works server-side), optional date/time, token asked once and kept in the browser's localStorage. Shows the returned job ids and links to `/queue/`. **Check:** upload a short test file to `clapper` with `post_at` set far ahead; it appears queued in `/queue/`; then delete it from the queue (add a `DELETE /jobs/<id>` on brain for queued jobs only, if missing).
+- [ ] **L4.4** Link the page from the PI//GRID hub nav; README §4c. **Check:** the hub nav shows UPLOAD.
+- **Exit:** `goals.sh P4` = `POST /api/brain/upload` without a token gives 401 and `/upload/` returns 200.
+
+### L5 — Drop-folder autopilot on the MSI (M3)
+- [ ] **L5.1** `scripts/inbox-watch.py` (runs on the MSI; Windows Task Scheduler at logon): watch `C:\Users\bemor\TikTokUploader-inbox\`. Subfolder name = platforms (`tiktok`, `tiktok+insta`, `all`). Optional sidecar `<video>.txt` = caption, and `<video>.when` = post time. Upload to brain, then move the files to `sent\` with the job ids, or to `failed\` with the error. **Check:** drop a test file into `inbox\clapper\` with a `.when` far ahead; it's queued and moved to `sent\`. Delete the job.
+- [ ] **L5.2** Install the scheduled task with a `--install` flag (HUMAN runs it once in PowerShell). **Check:** reboot the MSI or log out and in; the watcher is running.
+- **Exit:** `goals.sh P5` = brain has a job whose caption carries the `inbox:` tag from the last 7 days.
+
+### L6 — AI captions (M4)
+- [ ] **L6.1** overseer `POST /caption` (TASK_TOKEN): input = file name, optional note and platform list; output = caption + hashtags per platform, using the routing garlic → msi (`qwen2.5-coder:7b`) → local. Platform limits: TikTok 2200 chars, Instagram 2200 and ≤ 30 hashtags, Clapper short. **Check:** 3 sample requests return valid JSON within the limits.
+- [ ] **L6.2** Upload page: a "Suggest caption" button (via a web nginx proxy to `/caption`, POST only). **Check:** the button fills the caption box.
+- [ ] **L6.3** Inbox: when there's no `.txt`, create the job as `draft` (new status, not dispatched) with the AI caption, and send an ntfy alert. The user approves in `/queue/` (Approve = set `queued`). **Check:** a draft is never dispatched until approved.
+- **Exit:** `goals.sh P6` = `/caption` answers within 120 s.
+
+### L7 — Video prep on the spare Pi 4 (M4)
+- [ ] **L7.1** HUMAN: flash the spare Pi 4 (Pi OS Lite 64-bit, hostname `prep`, user `bemor`) and run bootstrap with a new `prep` role (`uploader-prep`, port 8300, ffmpeg).
+- [ ] **L7.2** `prep/app.py`: `POST /prep` → 9:16 (pad or crop, user choice per job), ≤ 1080x1920, H.264/AAC, `loudnorm`, trimmed to each platform's max length, plus a JPEG thumbnail. brain sends media through prep before dispatch when `PREP_URL` is set; if prep is down, it skips prep (never blocks a post). **Check:** a 16:9 60 s sample comes out 1080x1920, and `ffprobe` shows H.264 + AAC.
+- [ ] **L7.3** Add `prep` to `HOSTS`/`UNITS` in goals.sh, overseer `LANES`/fleet, and the dashboard. **Check:** `goals.sh G1 G2` include prep.
+- **Exit:** `goals.sh P7` = prep `/health` ok and brain's last job carries a `prepped` flag.
+
+### L8 — Post tracking (M5)
+- [ ] **L8.1** Lanes return the real post URL where the platform shows it (TikTok currently returns the Studio content page); brain stores it in a new `post_url` column and the queue page links it. **Check:** the next real post shows a working link.
+- [ ] **L8.2** Stretch: a daily views snapshot per post (TikTok Studio content list, Instagram insights) shown in `/queue/`. Low priority; skip if the platforms block it.
+- **Exit:** `goals.sh P8` = the last done job has a `post_url`.
+
+### L9 — Hive-brain link (M5)
+- [ ] **L9.1** HUMAN: create a fine-grained GitHub token for `bemor187/hive-brain` with **Contents: read and write**, and put it in overseer's env as `HIVE_WRITE_TOKEN`.
+- [ ] **L9.2** overseer writes `pi-stack/STATUS.md` in hive-brain every 6 h (and on any state change): every target's state, open problems, the last 10 jobs, and the first open item from this file. **Check:** the commit appears in hive-brain and the web hub's hive panel shows it.
+- **Exit:** `goals.sh P9` = `STATUS.md` in hive-brain was updated within 7 h.
+
+### L10 — Hardware and recovery (M5)
+- [ ] **L10.1** HUMAN: official active coolers on brain, web and overseer (Pi 5s idle at 72–75°C). **Check:** `os:*` temps under 60°C at idle.
+- [ ] **L10.2** Hardware watchdog on every Pi (option 1 in `docs/power-control.md`: `dtparam=watchdog=on` + systemd `RuntimeWatchdogSec=15`) (OK). **Check:** on the spare or a test Pi, a forced hang reboots it within 1 min.
+- [ ] **L10.3** `scripts/image-backup.sh` (run on the MSI): weekly compressed image of each Pi over SSH (`dd` + `zstd`, with services stopped briefly), kept 2 deep, plus a note of the disk ID that its `cmdline.txt` expects. Restore notes go in the README "Check, update, recover" section, including the clone lesson: unplug the source before cloning, then check `Get-Disk` and fix the ID with diskpart `uniqueid`. **Check:** restore one image to a spare card and boot it on the spare Pi.
+- **Exit:** all three ticked.
+
+### Milestones
+- [ ] **M1 Stack fully green:** Phase 1 goals + L0 + L1.
+- [ ] **M2 Faster and self-healing:** L2 + L3.
+- [ ] **M3 Post without a terminal:** L4 + L5.
+- [ ] **M4 Smart pipeline:** L6 + L7.
+- [ ] **M5 Tracked, connected, hardened:** L8 + L9 + L10.
 
 ## Stack facts
 
 - Repo: github.com/bemor187/pi-uploader. The README is the setup manual; `uploader.env.example` lists the config keys.
-- Pis (Pi OS Lite 64-bit, user `bemor`): brain (Pi 5, :80 → 8000), tiktok, insta and clapper (:8100), web (:80), overseer (:8200; Ollama on localhost:11434), plus one spare Pi 4.
-- Tailscale IPs: brain 100.92.46.64, tiktok 100.86.13.119, insta 100.112.114.65, clapper 100.112.133.95, web 100.124.240.34, msi 100.67.77.108. MagicDNS names = roles.
-- Secrets live only in `/etc/uploader.env` on each Pi. Never commit tokens to this repo.
-- Long term, overseer becomes the agent that runs this loop itself (hive-brain: github.com/bemor187/hive-brain).
+- Pis (Pi OS Lite 64-bit, user `bemor`): brain (Pi 5, :80 → 8000), tiktok, insta and clapper (Pi 4, :8100), web (Pi 5 4GB, :80, boots from a PNY USB stick), overseer (Pi 5 4GB, :8200; Ollama on localhost:11434; boots from a 30 GB Lexar microSD), plus one spare Pi 4.
+- Tailscale IPs: brain 100.92.46.64, tiktok 100.86.13.119, insta 100.112.114.65, clapper 100.112.133.95, web 100.124.240.34, overseer 100.102.218.55, msi 100.67.77.108. MagicDNS names = roles.
+- Tailnet SSH rule: `accept` for `autogroup:member` → `autogroup:self` (users `autogroup:nonroot`, `root`). No browser check, so overseer can work unattended.
+- Tokens: brain's `API_TOKEN` and `LANE_TOKEN` are the source of truth. overseer and web copy them (web also needs overseer's `TASK_TOKEN`). After changing web's tokens, run `web-hub.sh` and reload nginx (until L0.1 is fixed).
+- Quick remote check without SSH: `http://web/api/overseer/health` (every target with its detail), `/api/overseer/fleet` (temps, disk, mem, throttled, units), `/api/brain/jobs`. Dashboard: `http://web/dash/`.
+- Clones: web and overseer drives were cloned on the MSI. A clone keeps the disk ID that its `cmdline.txt` expects (web `dfe066e0`, overseer `71ec9056`) only if the source is unplugged. Never attach a clone and its source to the same machine, and never run both on the tailnet (same Tailscale identity).
+- Long term, overseer becomes the agent that runs this loop itself (hive-brain: github.com/bemor187/hive-brain; L9).
 
 ## Blockers
 
-- **HUMAN — insta offline again** (second time 2026-11-22; back briefly after the user's 20:03 power-cycle). Next step 2.
-- **HUMAN — Instagram login.** On the Pi, Instagram sends the login to `auth_platform/challengepicker`, and Meta rejects Facebook logins made on the Pi ("wrong password", no recovery) even though the same login works on phone and web. Use `scripts/export-login.py` from the PC (next step 3).
-- **Under-voltage:** overseer's new OS check reports "under-voltage since boot" on brain, tiktok, clapper and overseer (`vcgencmd get_throttled` = 0x50000). Weak power supplies or cables, which may also explain insta dying. HUMAN: use official 5V/3A (Pi 4) or 5V/5A (Pi 5) supplies and short, thick cables. The flag clears on reboot.
-- ~~Live uncommitted edits on overseer~~: app.py committed 2026-11-22 21:35; the stale clapper_flow.json was dropped. update.sh is safe on overseer again. Note: that session also left `~/agents.sh` on overseer (20:52, purpose unknown); `~/pi-uploader.corrupt-20261122-2142` can be deleted once nobody needs it.
-- **e-paper panel hardware** (refresh never completes). See `docs/epaper.md`.
-- **clapper Tailscale SSH is in check mode**, so every session needs a browser re-auth. Workaround: the MSI's `~/.ssh/config` reaches clapper over `clapper.local`. The fix needs the user's OK (next step 5). `setup.sh` runs `tailscale set --ssh`, so re-running bootstrap on clapper turns it back on.
+- **HUMAN — Instagram login** (G6). Meta rejects logins made on the Pi; use `scripts/export-login.py` from the PC.
+- **HUMAN — Pixel not seen on clapper** (G7). Plug in, unlock, accept USB debugging.
+- **e-paper panel hardware** (refresh never completes). See `docs/epaper.md`. Parked.
+- garlic (PS4) agent unreachable while the PS4 is off; overseer falls back to msi, then local.
 
 ## Open decisions (ask the user; don't build yet)
 
-- **Facebook:** the user's account is a **personal profile**. No Meta API (Postiz included) can post to it, so the only route is a new Playwright `facebook` lane using the PC-login route (`export-login.py` would need a `facebook` entry, plus a new spare Pi or a shared lane Pi).
-- **Postiz:** the user's Instagram is a **Creator** account, so Postiz's "Instagram Standalone" provider (Instagram login, `INSTAGRAM_APP_ID`/`SECRET`, no Facebook Page) is a fallback if the insta lane keeps getting checkpointed. It needs Postgres + Redis + Temporal, which is tight on the spare Pi 4 (4 GB). The user has a thumbdrive in the MSI meant for Postiz; its role (spare Pi boot drive?) is unconfirmed.
+- **Facebook:** the user's account is a **personal profile**. No Meta API can post to it, so the only route is a new Playwright `facebook` lane using the PC-login route (`export-login.py` needs a `facebook` entry) on the spare Pi or a shared lane Pi. Conflicts with L7 for the spare Pi.
+- **YouTube Shorts:** has an official upload API (OAuth via a Google Cloud project, HUMAN setup), so it's the easiest new platform. Would be a `youtube` lane; ask before building.
+- **Postiz:** fallback for Instagram (Creator account, "Instagram Standalone" provider) if the insta lane keeps getting checkpointed. Needs Postgres + Redis + Temporal, tight on a 4 GB Pi 4.
 
 ## Log
 
+- 2026-11-28 18:30: (claude) Full check after all Pis came back on proper power: every service active, throttled=0 everywhere. Fixed: overseer `LANE_TOKEN` didn't match brain's (login checks 401) — copied from brain; web got `API_TOKEN`/`TASK_TOKEN` and needed a manual `systemctl reload nginx` (web-hub.sh never reloads it; L0.1); tailnet SSH rule switched from check to accept, so overseer `ssh:*` and `os:*` went green. Open: insta login, clapper Pixel not seen, tiktok/web backups stale. overseer now runs from a 30 GB Lexar microSD clone (disk ID 71ec9056). HANDOFF rewritten: Phase 1 leftovers, then Phase 2 loops L0–L10 with checks and milestones M1–M5.
 - 2026-11-22 23:40: (grok:Controller) **web hub** on branch `web-hub`: PI//GRID landing, `/dash/`, `/queue/`, TDT demo at `/tdt/`, read-only nginx API proxies, `scripts/web-hub.sh` (+ `web-hub-hive.timer`). Deploy: `ssh bemor@web 'cd ~/pi-uploader && git pull && sudo scripts/update.sh'` after merge. Optional tokens on web's `/etc/uploader.env`: API_TOKEN, TASK_TOKEN, HIVE_TOKEN (README §4c). Verify: `curl http://web/hub/config.json` and open `http://web/dash/`.
 - 2026-11-22 18:15: Handoff rewritten for Claude Code: state, numbered next steps, cleaned blockers. Added `scripts/export-login.py`.
 - 2026-11-22: All Pis joined Tailscale and SSH works (G1). Earlier the same day, overseer wasn't bootstrapped and the lanes showed offline, so start at G2.
