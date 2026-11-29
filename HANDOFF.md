@@ -80,6 +80,22 @@ Each loop: tasks in order, a **Check** per task, an **Exit** check for the loop.
 - [ ] **L3.4** Alert when a job fails twice in a row on the same lane, including the first line of the error and the job id. **Check:** unit test with fake jobs.
 - **Exit:** `goals.sh P3` = `AUTO_RESTART` on and the last forced lane stop was auto-recovered.
 
+### L3R — Self-repair for the browser lanes (M2)
+Goal: when TikTok or Instagram changes its upload page and a lane fails, overseer finds the fix, tests it without posting and opens a PR for the user to approve.
+Repairers in order: **garlic** (free, PS4 Qwen3.5-9B, text only, one request at a time) → optional **deepseek** (cheap API) → **claude** (paid; Claude Sonnet via the Anthropic API). Repairers get a text dump of the page, never screenshots (garlic ignores images).
+Proof it works: on 2026-11-28 garlic fixed a mock version of the 11-22 TikTok break (button "Who can watch this video" → combobox "Who can see this post", "Only you" → "Only me") on the first try in 4 s, returning only the corrected step JSON.
+
+- [ ] **L3R.0** HUMAN: in overseer's `/etc/uploader.env` add `ANTHROPIC_API_KEY` (console.anthropic.com) and `REPAIR_GH_TOKEN` (GitHub fine-grained token, repo `pi-uploader` only, Contents + Pull requests: read and write). Optional: `DEEPSEEK_API_KEY`. **Check:** `goals.sh P3R` reports the keys present (names only, never values).
+- [ ] **L3R.1** Move TikTok's steps into `lanes/tiktok/tiktok_flow.json`, run by a shared flow runner in `lanes/common/` (same idea as `clapper_flow.json`: role + name + action per step). The tour-overlay handling (`_click_through_tours`) and the caption/visibility confirmations stay in code as runner features. Behaviour must be identical. **Check:** L3R.3 dry run passes, then one Only-me test post (OK).
+- [ ] **L3R.2** Same for insta (`insta_flow.json`), after G6. **Check:** dry run passes.
+- [ ] **L3R.3** Dry-run mode: lane `POST /dryrun` (LANE_TOKEN) walks the flow with a built-in test video up to, but **never clicking**, the final Post step. Returns pass/fail per step, plus the page dump at any failure. **Check:** tiktok dry run passes and TikTok Studio's content list is unchanged afterwards.
+- [ ] **L3R.4** Evidence bundle: when a step fails (real job or dry run), the lane saves `~/uploader-work/debug/<job>/` with the step JSON, the error, the URL, a screenshot (for the user only) and a text accessibility dump (Playwright `aria_snapshot()`), with cookies and tokens stripped. **Check:** a test copy of the flow with one wrong label produces a complete bundle.
+- [ ] **L3R.5** Pause on repeated failure: after 2 jobs in a row fail **at a flow step** on the same lane, brain sets that lane `paused` (jobs stay `queued`, nothing is dropped) and overseer alerts. Resume with `POST /lanes/<lane>/resume` (API_TOKEN). Network or timeout errors don't count. **Check:** unit test; queued jobs untouched and dispatched after resume.
+- [ ] **L3R.6** Repair loop in overseer: on a pause, fetch the bundle over SSH and ask the repairers in `REPAIR_AGENTS` order (default `garlic,claude`; `garlic,deepseek,claude` when a DeepSeek key is set). Add agent kinds `anthropic:` (Messages API) and use `openai:` for DeepSeek. One request at a time, 300 s timeout. Prompt = the failing step JSON + error + page dump + whole flow file, then "return ONLY the corrected step(s) as JSON". Validate the JSON against the flow schema, apply it to a copy of the flow on the lane Pi and run the dry run. If it fails, send the dry-run result back to the same repairer once, then move to the next. **Check:** drill with a deliberately broken label in a test flow: garlic fixes it and the dry run passes.
+- [ ] **L3R.7** Deliver: on a passing dry run, push branch `repair/<lane>-<YYYYMMDD-HHMM>` and open a PR (via REPAIR_GH_TOKEN) with the before/after step, the dump excerpt, the dry-run log and which repairer fixed it. ntfy alert with the PR link. After the user merges: overseer runs `update.sh` on the lane Pi, resumes the lane, and asks for **OK** before one test post (TikTok as Only me). **Check:** full drill: break → pause → PR → merge → resume.
+- [ ] **L3R.8** Guardrails: repairs may only change `*_flow.json` (reject any patch touching code); at most 3 repair attempts per lane per day; `REPAIR_CLAUDE_MAX_PER_DAY=5`; never auto-merge and never auto-post; every attempt (repairer, tokens, result) logged in overseer's DB and shown at `/repairs`. **Check:** a patch that touches `app.py` is rejected; the 4th attempt in a day is refused.
+- **Exit:** `goals.sh P3R` = the last repair drill opened a PR whose dry run passed.
+
 ### L4 — Upload page + scheduling (M3)
 - [ ] **L4.1** brain `/upload` accepts an optional `post_at` (ISO time or epoch) and stores it in the existing `not_before` column; the dispatcher already skips jobs until then. **Check:** a job with `post_at` 5 min ahead stays `queued`, then runs within 1 min of that time (use a dry-run lane or a TikTok Only-me post with OK).
 - [ ] **L4.2** nginx on web: `location = /api/brain/upload`, **POST only**, no injected token (the browser sends the user's own `API_TOKEN`), `client_max_body_size 500m`, Funnel requests refused. The existing GET proxies stay read-only. **Check:** with no token, POST returns 401; GET returns 405.
@@ -115,14 +131,14 @@ Each loop: tasks in order, a **Check** per task, an **Exit** check for the loop.
 - **Exit:** `goals.sh P9` = `STATUS.md` in hive-brain was updated within 7 h.
 
 ### L10 — Hardware and recovery (M5)
-- [ ] **L10.1** HUMAN: official active coolers on brain, web and overseer (Pi 5s idle at 72–75°C). **Check:** `os:*` temps under 60°C at idle.
+- [ ] **L10.1** HUMAN (urgent; web and brain hit 81°C on 2026-11-28): official active coolers on brain, web and overseer (Pi 5s idle at 72–75°C). **Check:** `os:*` temps under 60°C at idle.
 - [ ] **L10.2** Hardware watchdog on every Pi (option 1 in `docs/power-control.md`: `dtparam=watchdog=on` + systemd `RuntimeWatchdogSec=15`) (OK). **Check:** on the spare or a test Pi, a forced hang reboots it within 1 min.
 - [ ] **L10.3** `scripts/image-backup.sh` (run on the MSI): weekly compressed image of each Pi over SSH (`dd` + `zstd`, with services stopped briefly), kept 2 deep, plus a note of the disk ID that its `cmdline.txt` expects. Restore notes go in the README "Check, update, recover" section, including the clone lesson: unplug the source before cloning, then check `Get-Disk` and fix the ID with diskpart `uniqueid`. **Check:** restore one image to a spare card and boot it on the spare Pi.
 - **Exit:** all three ticked.
 
 ### Milestones
 - [ ] **M1 Stack fully green:** Phase 1 goals + L0 + L1.
-- [ ] **M2 Faster and self-healing:** L2 + L3.
+- [ ] **M2 Faster and self-healing:** L2 + L3 + L3R.
 - [ ] **M3 Post without a terminal:** L4 + L5.
 - [ ] **M4 Smart pipeline:** L6 + L7.
 - [ ] **M5 Tracked, connected, hardened:** L8 + L9 + L10.
@@ -136,6 +152,7 @@ Each loop: tasks in order, a **Check** per task, an **Exit** check for the loop.
 - Tokens: brain's `API_TOKEN` and `LANE_TOKEN` are the source of truth. overseer and web copy them (web also needs overseer's `TASK_TOKEN`). After changing web's tokens, run `web-hub.sh` and reload nginx (until L0.1 is fixed).
 - Quick remote check without SSH: `http://web/api/overseer/health` (every target with its detail), `/api/overseer/fleet` (temps, disk, mem, throttled, units), `/api/brain/jobs`. Dashboard: `http://web/dash/`.
 - Clones: web and overseer drives were cloned on the MSI. A clone keeps the disk ID that its `cmdline.txt` expects (web `dfe066e0`, overseer `71ec9056`) only if the source is unplugged. Never attach a clone and its source to the same machine, and never run both on the tailnet (same Tailscale identity).
+- Agents: garlic = PS4 Qwen3.5-9B at `http://192.168.1.200:8080` (OpenAI-compatible). It's text only (images are silently dropped) and serves one request at a time, so queue requests to it. Short replies take about 0.5 s. If the PS4 gets a new IP, update overseer's `AGENTS` (a DHCP reservation avoids this).
 - Long term, overseer becomes the agent that runs this loop itself (hive-brain: github.com/bemor187/hive-brain; L9).
 
 ## Blockers
@@ -152,6 +169,8 @@ Each loop: tasks in order, a **Check** per task, an **Exit** check for the loop.
 - **Postiz:** fallback for Instagram (Creator account, "Instagram Standalone" provider) if the insta lane keeps getting checkpointed. Needs Postgres + Redis + Temporal, tight on a 4 GB Pi 4.
 
 ## Log
+
+- 2026-11-28 21:15: (claude) Added loop **L3R self-repair** (garlic → optional deepseek → claude, flow files, dry run, pause, repair PRs, guardrails). Tested garlic from the MSI: text OK (0.5 s), images ignored (text-only build), mock TikTok selector repair correct in 4 s. Pi 5 heat: web 81.5°C and brain 81°C flagged hot by overseer, overseer 78°C; coolers needed (L10.1, now urgent).
 
 - 2026-11-28 18:30: (claude) Full check after all Pis came back on proper power: every service active, throttled=0 everywhere. Fixed: overseer `LANE_TOKEN` didn't match brain's (login checks 401) — copied from brain; web got `API_TOKEN`/`TASK_TOKEN` and needed a manual `systemctl reload nginx` (web-hub.sh never reloads it; L0.1); tailnet SSH rule switched from check to accept, so overseer `ssh:*` and `os:*` went green. Open: insta login, clapper Pixel not seen, tiktok/web backups stale. overseer now runs from a 30 GB Lexar microSD clone (disk ID 71ec9056). HANDOFF rewritten: Phase 1 leftovers, then Phase 2 loops L0–L10 with checks and milestones M1–M5.
 - 2026-11-22 23:40: (grok:Controller) **web hub** on branch `web-hub`: PI//GRID landing, `/dash/`, `/queue/`, TDT demo at `/tdt/`, read-only nginx API proxies, `scripts/web-hub.sh` (+ `web-hub-hive.timer`). Deploy: `ssh bemor@web 'cd ~/pi-uploader && git pull && sudo scripts/update.sh'` after merge. Optional tokens on web's `/etc/uploader.env`: API_TOKEN, TASK_TOKEN, HIVE_TOKEN (README §4c). Verify: `curl http://web/hub/config.json` and open `http://web/dash/`.
