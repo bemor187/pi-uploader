@@ -1,6 +1,8 @@
 """overseer: always-on AI tasker + cluster monitor.
 
-POST /task      {"prompt": "...", "system"?: "...", "agent"?: "msi", "model"?: "..."}
+POST /task      {"prompt": "...", "system"?: "...", "agent"?: "msi", "model"?: "...", "wait"?: true}
+                Each agent serves ONE request at a time (per-agent lock; the PS4 chokes on two).
+                wait=false: skip a busy agent instead of queueing; HTTP 409 if every agent tried was busy.
                 Agents are Ollama or OpenAI-compatible servers (AGENTS=name=ollama:URL|model or name=openai:URL|model).
                 Routed through AGENTS in order (MSI -> MacBook -> local); first that answers wins.
 GET  /tasks     recent tasks
@@ -97,6 +99,18 @@ def parse_agents(spec: str) -> list:
 
 
 AGENTS = parse_agents(os.environ.get("AGENTS", DEFAULT_AGENTS))
+
+# One request at a time per agent (GarlicLLM on the PS4 chokes on two; the MSI has 2 GB VRAM).
+# Single uvicorn worker, so an in-process asyncio.Lock serializes every caller of that agent.
+AGENT_LOCKS: dict = {}
+
+
+class AgentBusy(Exception):
+    pass
+
+
+def agent_lock(name: str) -> asyncio.Lock:
+    return AGENT_LOCKS.setdefault(name, asyncio.Lock())
 
 # name -> {"ok": bool|None, "fails": int, "detail": str, "since": ts, "checked": ts, ...}
 STATE: dict = {}
@@ -267,6 +281,8 @@ async def check_backups():
 async def monitor_once():
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5)) as c:
         async def agent(a):
+            if agent_lock(a["name"]).locked():
+                return  # busy answering a task: it's up, and a probe would be a 2nd request
             if a["kind"] == "openai":
                 ok, detail, js = await probe(c, f"{a['url']}/v1/models")
                 models = [m.get("id") for m in (js or {}).get("data", [])] if ok else None
@@ -326,7 +342,16 @@ def pick_model(a: dict, requested: Optional[str]) -> Optional[str]:
     return models[0] if models else None
 
 
-async def ask(a: dict, model: str, prompt: str, system: str = "", timeout: float = TASK_TIMEOUT):
+async def ask(a: dict, model: str, prompt: str, system: str = "", timeout: float = TASK_TIMEOUT,
+              wait: bool = True):
+    lock = agent_lock(a["name"])
+    if not wait and lock.locked():
+        raise AgentBusy(a["name"])
+    async with lock:
+        return await _ask(a, model, prompt, system, timeout)
+
+
+async def _ask(a: dict, model: str, prompt: str, system: str, timeout: float):
     msgs = ([{"role": "system", "content": system}] if system else []) + \
            [{"role": "user", "content": prompt}]
     async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5)) as c:
@@ -346,6 +371,7 @@ class Task(BaseModel):
     system: str = ""
     agent: Optional[str] = None   # pin to one agent
     model: Optional[str] = None   # only honoured together with agent
+    wait: bool = True             # False: skip busy agents (409 if all tried were busy)
 
 
 def auth(authorization: str = Header(default=""), token: str = ""):
@@ -393,7 +419,7 @@ async def task(t: Task):
             tried.append(f"{a['name']}: no model known")
             continue
         try:
-            out = await ask(a, model, t.prompt, t.system)
+            out = await ask(a, model, t.prompt, t.system, wait=t.wait)
         except Exception as e:
             tried.append(f"{a['name']}: {type(e).__name__}")
             log.info("task via %s failed: %s", a["name"], e)
@@ -401,6 +427,8 @@ async def task(t: Task):
         ms = int((time.monotonic() - start) * 1000)
         await asyncio.to_thread(_save_task, t.prompt, a["name"], model, "done", out, ms, tried)
         return {"agent": a["name"], "model": model, "response": out, "ms": ms, "tried": tried}
+    if tried and all(x.endswith(": AgentBusy") for x in tried):
+        raise HTTPException(409, {"error": "busy", "tried": tried})
     await asyncio.to_thread(_save_task, t.prompt, None, None, "failed", "", 0, tried)
     raise HTTPException(503, {"error": "no agent could answer", "tried": tried})
 
