@@ -171,6 +171,8 @@ Proof it works: on 2026-11-28 garlic fixed a mock version of the 11-22 TikTok br
 
 ## Log
 
+- 2026-11-28 22:45: `GEMINI_API_KEY` is in overseer's `/etc/uploader.env` and verified: `GET https://generativelanguage.googleapis.com/v1beta/models` with header `x-goog-api-key` returns 200 from overseer. (PowerShell tip: avoid double quotes inside single-quoted `ssh` commands; PowerShell 5.1 strips them.)
+
 - 2026-11-28 22:45: (claude) The user has a Gemini API key. L3R repair order is now garlic → gemini (free tier, reads screenshots) → deepseek → claude (Claude Code, subscription). `GEMINI_API_KEY` goes in overseer's env.
 
 - 2026-11-28 21:45: (claude) The user doesn't want a paid Claude API bill: L3R's last repairer is now Claude Code on overseer, using the user's subscription via `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`). The user is installing it.
