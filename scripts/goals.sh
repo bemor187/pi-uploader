@@ -3,6 +3,8 @@
 # Run from any tailnet machine with ssh + curl + python3 (the MSI via Git Bash/WSL, or any Pi):
 #   ./scripts/goals.sh            # every goal
 #   ./scripts/goals.sh G6         # one goal
+#   ./scripts/goals.sh P          # every Phase 2 loop exit check (P0 = loop L0, P1 = L1 ...)
+#   ./scripts/goals.sh P0         # one loop's exit check
 # Prints PASS/FAIL per goal. Exit code = number of failed goals (0 = stack fully working).
 # Read-only: it changes nothing on any machine.
 set -uo pipefail
@@ -17,7 +19,8 @@ declare -A UNITS=(
 FAILS=0
 pass() { printf '\033[32mPASS\033[0m  %-4s %s\n' "$1" "$2"; }
 fail() { printf '\033[31mFAIL\033[0m  %-4s %s\n' "$1" "$2"; FAILS=$((FAILS+1)); }
-want() { [[ -z "$ONLY" || "$ONLY" == "$1" ]]; }
+want() { [[ -z "$ONLY" || "$ONLY" == "$1" ]]; }           # G goals: run with no argument or by name
+wantp() { [[ "$ONLY" == P || "$ONLY" == "$1" ]]; }       # P checks: run only with "P" or by name
 on()   { local h=$1; shift; "${SSH[@]}" "$U@$h" "$@" 2>&1; }
 envval() { on "$1" "sudo -n grep -m1 '^$2=' /etc/uploader.env" | cut -d= -f2-; }
 j()    { python3 -c "import json,sys; d=json.load(sys.stdin); $1" 2>/dev/null; }
@@ -90,6 +93,21 @@ fi
 if want G10; then  # password SSH off (do this last)
   bad=(); for h in "${HOSTS[@]}"; do on "$h" "test -f /etc/ssh/sshd_config.d/90-keys-only.conf" >/dev/null || bad+=("$h"); done
   [[ ${#bad[@]} == 0 ]] && pass G10 "SSH hardened everywhere" || fail G10 "not hardened: ${bad[*]}"
+fi
+
+# ---- Phase 2 loop exit checks (HANDOFF "Phase 2 loops"); not part of the default run ----
+if wantp P0; then  # L0 housekeeping: web-hub.sh reloads nginx itself, tokens applied, README hardware right
+  bad=()
+  on web "grep -q 'systemctl reload nginx' /opt/uploader/scripts/web-hub.sh" >/dev/null || bad+=("web-hub.sh on web has no nginx reload (deploy L0.1)")
+  # includes older than the env file = a token change that web-hub.sh never applied
+  stale=$(on web "sudo -n find /etc/nginx/web-hub -name brain-auth.conf ! -newer /etc/uploader.env")
+  [[ -z "$stale" ]] || bad+=("nginx token include older than /etc/uploader.env (run web-hub.sh)")
+  code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://web/api/brain/jobs)
+  [[ "$code" == 200 ]] || bad+=("web /api/brain/jobs HTTP $code")
+  readme="$(dirname "$0")/../README.md"
+  wrong=$(grep -E '^\| *(brain|web|overseer) *\| *Pi 4' "$readme" | cut -d'|' -f2 | xargs)
+  [[ -z "$wrong" ]] || bad+=("README says Pi 4 for: $wrong")
+  [[ ${#bad[@]} == 0 ]] && pass P0 "web-hub reloads nginx, dashboard token live, README hardware ok" || fail P0 "${bad[*]}"
 fi
 
 echo; [[ $FAILS == 0 ]] && echo "ALL GOALS PASS" || echo "$FAILS goal(s) failing"
