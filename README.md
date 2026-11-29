@@ -11,8 +11,8 @@ Once brain accepts the job, nothing else needs to stay on. Around it sit a stati
 | tiktok | Pi 4 4GB | Playwright Chromium → TikTok Studio web | `uploader-lane@tiktok` | 8100 |
 | insta | Pi 4 4GB | Playwright Chromium → instagram.com Reels | `uploader-lane@insta` | 8100 |
 | clapper | Pi 4 4GB | ADB → Clapper app on Pixel 3a | `uploader-lane@clapper` | 8100 |
-| web | Pi 4 4GB | nginx static host: HTML games + files | `nginx` | 80 |
-| overseer | Pi 4 4GB | AI tasker (Ollama router) + cluster monitor/alerts | `overseer`, `ollama` | 8200 (11434 localhost only) |
+| web | Pi 5 4GB | nginx static host: HTML games + files | `nginx` | 80 |
+| overseer | Pi 5 4GB | AI tasker (Ollama router) + cluster monitor/alerts | `overseer`, `ollama` | 8200 (11434 localhost only) |
 
 Every Pi runs Raspberry Pi OS Lite 64-bit, and each one's Tailscale hostname is its role name.
 

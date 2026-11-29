@@ -85,3 +85,11 @@ if [[ -d /etc/systemd/system && ${WEB_HUB_NO_TIMER:-0} != 1 ]]; then
   cp "$APP/systemd/web-hub-hive.service" "$APP/systemd/web-hub-hive.timer" /etc/systemd/system/
   systemctl daemon-reload && systemctl enable --now web-hub-hive.timer >/dev/null 2>&1 || true
 fi
+
+# nginx only reads the token includes on (re)load, so a token change needs this to take effect
+if command -v nginx >/dev/null && systemctl is-active --quiet nginx; then
+  if nginx -t -q; then systemctl reload nginx && echo "reloaded nginx"
+  else echo "WARNING: nginx -t failed; nginx NOT reloaded (still serving the old config)" >&2; exit 1; fi
+else
+  echo "nginx not running; skipped reload"
+fi
