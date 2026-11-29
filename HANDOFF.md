@@ -54,17 +54,17 @@ Milestone **M1 "Stack fully green"** = Phase 1 goals all pass + loop L0 + loop L
 Each loop: tasks in order, a **Check** per task, an **Exit** check for the loop. Milestones group the loops.
 
 ### L0 — Housekeeping (M1)
-- [ ] **L0.1** Fix `scripts/web-hub.sh`: it says it reloads nginx but never does. After writing the includes, run `nginx -t && systemctl reload nginx`. **Check:** change `API_TOKEN` on web, run `sudo ~/pi-uploader/scripts/web-hub.sh`, and `curl -s -o /dev/null -w '%{http_code}' http://web/api/brain/jobs` gives 200 with no manual reload.
-- [ ] **L0.2** README table: web and overseer are **Pi 5 4GB** (moved 2026-11-23). HANDOFF Stack facts: add overseer `100.102.218.55`. **Check:** `grep -n 'Pi 4 4GB' README.md` lists only tiktok, insta, clapper and the spare.
-- [ ] **L0.3** Add `P<n>` support to `scripts/goals.sh` (see Phase 2 rules); P0 = L0.1's check. **Check:** `./scripts/goals.sh P0` prints PASS.
-- **Exit:** `goals.sh P0` passes; README matches the hardware.
+- [x] **L0.1** Fix `scripts/web-hub.sh`: it says it reloads nginx but never does. After writing the includes, run `nginx -t && systemctl reload nginx`. **Check:** change `API_TOKEN` on web, run `sudo ~/pi-uploader/scripts/web-hub.sh`, and `curl -s -o /dev/null -w '%{http_code}' http://web/api/brain/jobs` gives 200 with no manual reload.
+- [x] **L0.2** README table: web and overseer are **Pi 5 4GB** (moved 2026-11-23). HANDOFF Stack facts: add overseer `100.102.218.55`. **Check:** `grep -n 'Pi 4 4GB' README.md` lists only tiktok, insta, clapper and the spare.
+- [x] **L0.3** Add `P<n>` support to `scripts/goals.sh` (see Phase 2 rules); P0 = L0.1's check. **Check:** `./scripts/goals.sh P0` prints PASS.
+- **Exit:** `goals.sh P0` passes; README matches the hardware. ✓ 2026-11-29 (PR #5)
 
 ### L1 — Finish Phase 1 leftovers (M1)
 - [ ] **L1.1** G6 insta login (HUMAN, above). **Check:** `goals.sh G6`.
 - [ ] **L1.2** G7 Pixel (HUMAN, above). **Check:** overseer `login:clapper` is green on `http://web/api/overseer/health`.
 - [ ] **L1.3** G9 insta test Reel (OK). **Check:** `goals.sh G9`.
-- [ ] **L1.4** Stale backups: `ssh bemor@tiktok 'sudo systemctl start pi-backup.service'`, same on web. **Check:** overseer `backup:tiktok` and `backup:web` green.
-- [ ] **L1.5** Expand overseer's root filesystem (it's a 15 GB image on a 30 GB microSD): `ssh bemor@overseer 'sudo raspi-config nonint do_expand_rootfs && sudo reboot'`. **Check:** `ssh bemor@overseer df -h /` shows about 29G.
+- [x] **L1.4** Stale backups: `ssh bemor@tiktok 'sudo systemctl start pi-backup.service'`, same on web. **Check:** overseer `backup:tiktok` and `backup:web` green.
+- [x] **L1.5** Expand overseer's root filesystem (it's a 15 GB image on a 30 GB microSD): `ssh bemor@overseer 'sudo raspi-config nonint do_expand_rootfs && sudo reboot'`. **Check:** `ssh bemor@overseer df -h /` shows about 29G.
 - [ ] **L1.6** G10 hardening (last). **Check:** `goals.sh G10`, and overseer `ssh:*` all green afterwards.
 - **Exit:** `./scripts/goals.sh` prints ALL GOALS PASS.
 
@@ -149,7 +149,7 @@ Proof it works: on 2026-11-28 garlic fixed a mock version of the 11-22 TikTok br
 - Pis (Pi OS Lite 64-bit, user `bemor`): brain (Pi 5, :80 → 8000), tiktok, insta and clapper (Pi 4, :8100), web (Pi 5 4GB, :80, boots from a PNY USB stick), overseer (Pi 5 4GB, :8200; Ollama on localhost:11434; boots from a 30 GB Lexar microSD), plus one spare Pi 4.
 - Tailscale IPs: brain 100.92.46.64, tiktok 100.86.13.119, insta 100.112.114.65, clapper 100.112.133.95, web 100.124.240.34, overseer 100.102.218.55, msi 100.67.77.108. MagicDNS names = roles.
 - Tailnet SSH rule: `accept` for `autogroup:member` → `autogroup:self` (users `autogroup:nonroot`, `root`). No browser check, so overseer can work unattended.
-- Tokens: brain's `API_TOKEN` and `LANE_TOKEN` are the source of truth. overseer and web copy them (web also needs overseer's `TASK_TOKEN`). After changing web's tokens, run `web-hub.sh` and reload nginx (until L0.1 is fixed).
+- Tokens: brain's `API_TOKEN` and `LANE_TOKEN` are the source of truth. overseer and web copy them (web also needs overseer's `TASK_TOKEN`). After changing web's tokens, run `sudo /opt/uploader/scripts/web-hub.sh` (it reloads nginx itself since L0.1).
 - Quick remote check without SSH: `http://web/api/overseer/health` (every target with its detail), `/api/overseer/fleet` (temps, disk, mem, throttled, units), `/api/brain/jobs`. Dashboard: `http://web/dash/`.
 - Clones: web and overseer drives were cloned on the MSI. A clone keeps the disk ID that its `cmdline.txt` expects (web `dfe066e0`, overseer `71ec9056`) only if the source is unplugged. Never attach a clone and its source to the same machine, and never run both on the tailnet (same Tailscale identity).
 - Claude Code on overseer: **installed 2026-11-28, v2.1.332** (auto-updates on), with the native installer (`curl -fsSL https://claude.ai/install.sh | bash`, as `bemor`, binary in `~/.local/bin/claude`). Auth = `CLAUDE_CODE_OAUTH_TOKEN` in `/etc/uploader.env`, made by `claude setup-token` (one-year token; renew before it expires). Needs Pro/Max. Test: `claude -p "Reply with just READY"` with the token exported. Call it by full path: non-interactive SSH doesn't get `~/.local/bin` on PATH (`~/.bashrc` returns early). Install load triggered a brief under-voltage on overseer (kernel log 21:40:56), so expect heavy CLI runs to do the same until its supply is replaced.
@@ -174,6 +174,7 @@ Proof it works: on 2026-11-28 garlic fixed a mock version of the 11-22 TikTok br
 
 ## Log
 
+- 2026-11-29 00:15: (claude) **Loop L0 done** (PR #5, deployed on web, `goals.sh P0` PASS). L0.1: `web-hub.sh` runs `nginx -t && systemctl reload nginx`; tested with a wrong-`API_TOKEN` copy of web's env via `ENVF=` (401, then 200 with the real env, no manual reload; `/etc/uploader.env` untouched). Note: nginx reloads gracefully, so allow 1–3 s before testing. L0.2: README web/overseer rows now say Pi 5 4GB. L0.3: `goals.sh P` / `P<n>`, kept out of the default run. L1.4 (backups) and L1.5 (overseer rootfs is already 29G) ticked. L1 is now waiting only on HUMAN/OK items (G6, G7, G9) and G10 (last).
 - 2026-11-29 00:10: (claude) Loop run. **G4 backups:** tiktok and web had backed up locally every night, but their Taildrop sends failed while overseer was down (current boot began 2026-11-28 17:00) and `backup.sh` doesn't retry. Re-sent the latest of each by hand; `backup:tiktok`/`backup:web` are green. **G7 was a false PASS:** `adb get-state` prints "no devices/emulators found", which matched `*device*`; it's now an exact match in goals.sh, and G7 correctly fails (the Pixel has no ADB interface; HUMAN). insta is offline again (HUMAN). G4's other failures are HUMAN/OK (insta, heat, overseer under-voltage flag). Moving on to L0 while Phase 1 waits on the user.
 - 2026-11-28 23:45: (claude) Claude Code 2.1.332 installed on overseer (native, `~/.local/bin/claude`, PATH added to `~/.bashrc`). The user ran `claude setup-token` and saved `CLAUDE_CODE_OAUTH_TOKEN` in `/etc/uploader.env` (backup `.bak-20261128-234020`); `claude -p` READY test passes. overseer RAM: 3.5 GiB available of 4 GiB, disk 20 GB free. `/health` overseer ok; the install's CPU load set overseer's under-voltage flag (`os:overseer` red, 0xf0000; voltage normalised after 2 s), and overseer runs at 79°C. Other down targets predate this (insta offline, tiktok/web backups 140 h old, login:clapper 500, web 81°C). 23:50: with the user's OK, removed the earlier duplicate `DEEPSEEK_API_KEY` (differed; kept the last, which systemd was already using) and `GEMINI_API_KEY` (identical) lines from overseer's env (backup `.bak-20261128-235054`), and deleted the stray `/etc/uploader.env:` (a mangled-command leftover). Effective config unchanged.
 - 2026-11-28 23:00: `REPAIR_GH_TOKEN` is on overseer and verified (push + pull on pi-uploader). **L3R.0 done**: every repair key is in place (gemini, groq, openrouter, deepseek, GitHub). Next agent: start at L0.1.
