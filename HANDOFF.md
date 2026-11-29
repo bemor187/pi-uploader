@@ -159,7 +159,10 @@ Proof it works: on 2026-11-28 garlic fixed a mock version of the 11-22 TikTok br
 ## Blockers
 
 - **HUMAN — Instagram login** (G6). Meta rejects logins made on the Pi; use `scripts/export-login.py` from the PC.
-- **HUMAN — Pixel not seen on clapper** (G7). Plug in, unlock, accept USB debugging.
+- **HUMAN — insta offline** (G1–G3, G6, G8, G9). Off the tailnet since about 21:30 on 2026-11-28, no ping; it's a power or Wi-Fi problem, so it needs someone at the Pi. Power-cycle it, then `goals.sh G1`, and run `update.sh` there (G8).
+- **HUMAN — Pixel not seen on clapper** (G7). It's on USB (`18d1:4eea`, only audio/MIDI interfaces) but has no ADB interface, so USB debugging is off or not authorised. Unlock it, turn on Developer options → USB debugging, accept "Allow USB debugging" (tick "Always allow"). `ssh bemor@clapper adb devices` should show `device`.
+- **HUMAN — heat** (G4): brain and web at 82°C, flagged hot by overseer. Coolers needed (L10.1).
+- **OK — overseer under-voltage flag** (G4): set once at 21:40:56 on 2026-11-28 during the Claude Code install (voltage normalised in 2 s). The flag clears only on reboot; `sudo reboot` on overseer, with the user's OK.
 - **e-paper panel hardware** (refresh never completes). See `docs/epaper.md`. Parked.
 - garlic (PS4) agent unreachable while the PS4 is off; overseer falls back to msi, then local.
 
@@ -171,6 +174,7 @@ Proof it works: on 2026-11-28 garlic fixed a mock version of the 11-22 TikTok br
 
 ## Log
 
+- 2026-11-29 00:10: (claude) Loop run. **G4 backups:** tiktok and web had backed up locally every night, but their Taildrop sends failed while overseer was down (current boot began 2026-11-28 17:00) and `backup.sh` doesn't retry. Re-sent the latest of each by hand; `backup:tiktok`/`backup:web` are green. **G7 was a false PASS:** `adb get-state` prints "no devices/emulators found", which matched `*device*`; it's now an exact match in goals.sh, and G7 correctly fails (the Pixel has no ADB interface; HUMAN). insta is offline again (HUMAN). G4's other failures are HUMAN/OK (insta, heat, overseer under-voltage flag). Moving on to L0 while Phase 1 waits on the user.
 - 2026-11-28 23:45: (claude) Claude Code 2.1.332 installed on overseer (native, `~/.local/bin/claude`, PATH added to `~/.bashrc`). The user ran `claude setup-token` and saved `CLAUDE_CODE_OAUTH_TOKEN` in `/etc/uploader.env` (backup `.bak-20261128-234020`); `claude -p` READY test passes. overseer RAM: 3.5 GiB available of 4 GiB, disk 20 GB free. `/health` overseer ok; the install's CPU load set overseer's under-voltage flag (`os:overseer` red, 0xf0000; voltage normalised after 2 s), and overseer runs at 79°C. Other down targets predate this (insta offline, tiktok/web backups 140 h old, login:clapper 500, web 81°C). 23:50: with the user's OK, removed the earlier duplicate `DEEPSEEK_API_KEY` (differed; kept the last, which systemd was already using) and `GEMINI_API_KEY` (identical) lines from overseer's env (backup `.bak-20261128-235054`), and deleted the stray `/etc/uploader.env:` (a mangled-command leftover). Effective config unchanged.
 - 2026-11-28 23:00: `REPAIR_GH_TOKEN` is on overseer and verified (push + pull on pi-uploader). **L3R.0 done**: every repair key is in place (gemini, groq, openrouter, deepseek, GitHub). Next agent: start at L0.1.
 

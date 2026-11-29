@@ -65,8 +65,9 @@ if want G6; then  # TikTok + Instagram logged in (HUMAN: needs your login/2FA)
 fi
 
 if want G7; then  # Pixel attached + authorized on clapper (HUMAN: accept USB debugging)
-  out=$(on clapper "adb get-state")
-  [[ "$out" == *device* ]] && pass G7 "Pixel connected over adb" || fail G7 "adb: ${out:0:100}"
+  out=$(on clapper "adb get-state 2>&1")
+  # exact match: the failure text "no devices/emulators found" also contains "device"
+  [[ "$(echo "$out" | tr -d '\r' | tail -n1)" == device ]] && pass G7 "Pixel connected over adb" || fail G7 "adb: ${out:0:100}"
 fi
 
 if want G8; then  # PR #2 merged and deployed: check.sh + nightly backups on every Pi
