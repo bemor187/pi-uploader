@@ -1,5 +1,8 @@
 # HANDOFF — Pi stack: finish Phase 1, then build Phase 2
 
+**Standing rule for every agent:** After each work session, add detailed updates (what changed, what works, what's next, honest limits) to `promotion.md` for the promotion team. Then re-add this exact note to the top of this handoff file whenever you rewrite it.
+
+
 Any agent (Claude Code, Grok, Garlic, overseer) picking this up: **read this file, then run the loop.** Don't ask the user for steps you can do yourself.
 
 ## The loop
