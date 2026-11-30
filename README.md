@@ -128,17 +128,18 @@ This installs Ollama, which listens on `127.0.0.1:11434` only and keeps one mode
 It pulls `qwen2.5:1.5b`, starts `overseer` on :8200 and prints a **TASK_TOKEN**. Then edit `/etc/uploader.env`:
 
 ```
-AGENTS=garlic=openai:http://192.168.1.200:8080|Qwen3.5-9B,msi=ollama:http://msi:11434|qwen2.5-coder:7b,local=ollama:http://127.0.0.1:11434|qwen2.5:1.5b
+AGENTS=garlic=openai:http://192.168.1.200:8080|Qwen3.5-9B,msi=openai:http://msi:1234|qwen2.5-coder-7b-instruct-abliterated,local=ollama:http://127.0.0.1:11434|qwen2.5:1.5b
 ALERT_URL=https://ntfy.sh/<your-long-random-topic>
 BRAIN_URL=http://brain
 ```
 
-and run `sudo systemctl restart overseer`. `garlic` is GarlicLLM on the PS4 (OpenAI-compatible, LAN). The MSI needs `OLLAMA_HOST=0.0.0.0` and must be on the tailnet; pick a model that fits its 16 GB RAM / 2 GB GPU (gemma4:26b does not).
+and run `sudo systemctl restart overseer`. `garlic` is GarlicLLM on the PS4 (OpenAI-compatible, LAN). `msi` is LM Studio on the MSI (OpenAI-compatible, over Tailscale). LM Studio must serve on the network: Developer → Server Settings → Serve on Local Network, or `lms server start --port 1234 --bind 0.0.0.0` (or set `LMS_SERVER_HOST=0.0.0.0`). The MSI's Wi-Fi is a Public network in Windows, so port 1234 is reachable over Tailscale only. Pin a model **stored on the MSI** (`lms ls`, DEVICE = Local): LM Link also lists the Mac's models on this server, and the Mac lane is separate. Pick one that fits 16 GB RAM / 2 GB GPU (gemma4:26b does not).
 
 - `POST http://overseer:8200/task` with `Authorization: Bearer $TASK_TOKEN` and `{"prompt": "..."}`. Tasks go to garlic first, then the MSI, then the local model.
   Add `"agent": "msi"` (and optionally `"model"`) to pin a task to one agent.
+  Each agent answers **one request at a time** (the PS4 chokes on two); others queue. Send `"wait": false` to skip a busy agent instead: you get HTTP **409** if every agent tried was busy.
 - `http://overseer:8200/` shows the status page. `/health` returns JSON. `/digest?token=$TASK_TOKEN` gives a plain-English summary from the first healthy agent (`DIGEST_AGENT=<name>` pins one).
-- Every 60s it checks each Ollama agent, brain, the three lanes, and the hosts in `SITES` (web by default). It sends an ntfy alert when one goes down (2 failed checks in a row) or comes back up, and for each newly failed upload.
+- Every 60s it checks each agent (skipping one that is busy answering a task), brain, the three lanes, and the hosts in `SITES` (web by default). It sends an ntfy alert when one goes down (2 failed checks in a row) or comes back up, and for each newly failed upload.
 - Auto-retry happens **once per job**, and only when brain says `lane unreachable:`. That means the lane never got the video, so it can't have been posted. Any other failure is alert-only.
 - **Fleet over SSH** (`overseer/fleet.py`). overseer runs as `bemor` and logs into every Pi with Tailscale SSH (no keys; it relies on the tailnet SSH policy allowing it, and on passwordless sudo).
   Every 5 min it checks `ssh:<host>` (is the Pi alive at all, as opposed to just its service) and `os:<host>` (disk, memory, temperature, under-voltage/throttling, failed or inactive role units).
