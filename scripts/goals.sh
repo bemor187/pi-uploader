@@ -51,9 +51,9 @@ if want G4; then  # overseer up, sees nothing down, alerts configured
   [[ -z "$r" ]] && pass G4 "overseer green, ntfy alerts on" || fail G4 "$r"
 fi
 
-if want G5; then  # overseer can use the MSI's Ollama (OLLAMA_HOST=0.0.0.0 on the MSI)
-  if on overseer "curl -fs -m 6 http://msi:11434/api/tags" >/dev/null; then pass G5 "overseer -> msi Ollama ok"
-  else fail G5 "overseer can't reach http://msi:11434 (set OLLAMA_HOST=0.0.0.0 on MSI, restart Ollama)"; fi
+if want G5; then  # overseer can use the MSI's LM Studio (served on the network, port 1234)
+  if on overseer "curl -fs -m 6 http://msi:1234/v1/models" >/dev/null; then pass G5 "overseer -> msi LM Studio ok"
+  else fail G5 "overseer can't reach http://msi:1234 (MSI: lms server start --port 1234 --bind 0.0.0.0)"; fi
 fi
 
 if want G6 || want G7; then LANE_TOKEN="${LANE_TOKEN:-$(envval brain LANE_TOKEN)}"; fi
