@@ -1,6 +1,6 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-11-30 20:36 (America/New_York).
+Last reviewed: 2026-11-30 21:16 (America/New_York).
 
 ## 2026-11-30 — Overseer can draft a fix, and it is not switched on
 
@@ -21,12 +21,12 @@ This is the stack behind those social lanes. Shameless Promotion does not operat
 ## Current status
 
 - Architecture is in place: brain, three lanes, web dashboard, overseer that watches and alerts.
-- **Only 1 of 3 lanes is usable tonight (checked 2026-11-30 19:55 ET).** TikTok's `/check` returned `logged_in: true`. The Instagram Pi is still off the tailnet (last seen ~9:38 PM ET on 2026-11-28). Clapper's lane process is up, but `/check` returns HTTP 500: the Pixel is on USB (`18d1:4eea`) and ADB reports no device.
+- **Two lanes answer `/check`; one post path is proven.** TikTok was logged in at the 20:10 ET sweep. Clapper's `/check` returned HTTP 200 at 21:16 ET (Pixel attached, Clapper installed). No Clapper test post has been made since the phone came back. Instagram is skipped for now and is still off the tailnet (last seen ~9:38 PM ET on 2026-11-28).
 - **Not self-healing on the fleet.** The repair code exists on a branch and `AUTO_REPAIR` is off. No live drill has run. `AUTO_RESTART` is off. The L3 / L3R boxes stay open. A mock TikTok selector repair was tested with Garlic on 2026-11-28 (first try, about 4 seconds, corrected step JSON only). That mock is not a live lane fix.
 - Claude Code 2.1.332 was installed on the overseer on 2026-11-28 and a subscription token test returned READY. Claude Code is **deferred** from the default repair order (Brian's decision that night). Default planned order is garlic, then gemini, groq, openrouter, deepseek. This is staging, not a live repairer.
 - Loop L0 (housekeeping) closed overnight into 2026-11-29: nginx on the web box actually reloads, README hardware rows match the current Pi 5s, `goals.sh` gained P-checks. PR #5 merged.
-- Nightly backups on brain, tiktok, clapper and web succeeded on their own in the 03:40–03:57 ET window on 2026-11-30, and those archives are on overseer. The earlier "134 h stale" gap was real; it is not the current state of those four. Instagram's Pi is still offline, so its newest archive is from 2026-11-28. Overseer is back (boot 20:09 ET, checked 20:36 ET, root already 29G, 74.1°C, no throttle flag). Fleet SSH from overseer still needs a browser check, so the monitor cannot restart another Pi until that is approved.
-- Heat is a real problem. brain measured 82.3°C at 7:56 PM ET (`throttled=0xe0000`, soft temp limit already hit). tiktok and clapper were about 51–52°C with no throttle flags. Coolers are planned, not done.
+- Nightly backups on brain, tiktok, clapper and web succeeded on their own in the 03:40–03:57 ET window on 2026-11-30, and those archives are on overseer. The earlier "134 h stale" gap was real; it is not the current state of those four. Instagram's Pi is still offline, so its newest archive is from 2026-11-28. Overseer is back (boot 20:09 ET, root already 29G). At 21:16 ET its fleet SSH checks were green for every Pi except Instagram.
+- Heat is a real problem. At 21:16 ET overseer flagged brain at 84.2°C and web at 84.8°C. Clapper was 52.6°C. Coolers are planned, not done.
 - Garlic (PS4, port 8080) answered HTTP 200 during this audit. The MSI's LM Studio on port 1234 answered; Ollama on the MSI did not.
 - claude-auto (a separate public repo) is a Windows PowerShell launcher for Claude Code when a usage limit hits. It is **not** installed on the Pis (it is Windows-only). The documented tie is this weekend's Claude Code work: Claude Code on the overseer for a future (deferred) repairer, and claude-auto on Windows.
 
