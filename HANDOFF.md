@@ -51,7 +51,7 @@ Historical (2026-11-28, see Log): overseer `LANE_TOKEN` was copied from brain; w
 | [x] | G4 overseer green + ntfy alerts | `goals.sh G4` | `ALERT_URL` in overseer's env, `sudo systemctl restart overseer`. |
 | [x] | G5 overseer can use the MSI's LM Studio | `goals.sh G5` | MSI: `lms server start --port 1234 --bind 0.0.0.0` (or LM Studio → Developer → Server Settings → Serve on Local Network). (Was Ollama on 11434 until 2026-11-29.) |
 | [ ] | G6 TikTok ✓ + Instagram logged in — **HUMAN** | `goals.sh G6` | On the MSI the user runs `cd D:\pi-uploader\pi-uploader; python scripts\export-login.py insta`, logs in, presses Enter. Fallback: `http://insta:8100/login?token=<LANE_TOKEN>`. |
-| [ ] | G7 Pixel on clapper — **HUMAN** (phone is back; overseer row is stale) | `goals.sh G7` | 2026-11-30 21:16 ET: `adb get-state` is `device` and clapper `/check` is HTTP 200 with Clapper installed. `login:clapper` on overseer is still the 20:10 ET HTTP 500. Leave it until the next login sweep (~02:10 ET) or a restart the user asks for. |
+| [x] | G7 Pixel on clapper | `goals.sh G7` | 2026-11-30 22:22 ET: overseer `login:clapper` is green, "Pixel attached, Clapper installed". Live `/check` HTTP 200. |
 | [x] | G8 PR #2 merged + deployed | `goals.sh G8` | `~/pi-uploader/scripts/update.sh` on each Pi. |
 | [ ] | G9 One successful upload per lane (tiktok ✓ clapper ✓, insta left) — **OK** | `goals.sh G9` | After G6: `curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" -F file=@test.mp4 -F "caption=pipeline test" -F platform=insta`, poll `/status/<job_id>`. The user deletes the Reel after. |
 | [ ] | G10 Password SSH off — do last | `goals.sh G10` | `sudo ~/pi-uploader/scripts/harden-ssh.sh --tailscale` on each Pi, one at a time; confirm a fresh `ssh bemor@<host>` works and overseer `ssh:<host>` stays green before the next. |
@@ -70,7 +70,7 @@ Each loop: tasks in order, a **Check** per task, an **Exit** check for the loop.
 
 ### L1 — Finish Phase 1 leftovers (M1)
 - [ ] **L1.1** G6 insta login (HUMAN, above). **Check:** `goals.sh G6`.
-- [ ] **L1.2** G7 Pixel (HUMAN, above). **Check:** overseer `login:clapper` is green on `http://web/api/overseer/health`.
+- [x] **L1.2** G7 Pixel. **Check:** overseer `login:clapper` is green. ✓ 2026-11-30 22:22 ET.
 - [ ] **L1.3** G9 insta test Reel (OK). **Check:** `goals.sh G9`.
 - [x] **L1.4** Stale backups: `ssh bemor@tiktok 'sudo systemctl start pi-backup.service'`, same on web. **Check:** overseer `backup:tiktok` and `backup:web` green.
 - [x] **L1.5** Expand overseer's root filesystem (it's a 15 GB image on a 30 GB microSD): `ssh bemor@overseer 'sudo raspi-config nonint do_expand_rootfs && sudo reboot'`. **Check:** `ssh bemor@overseer df -h /` shows about 29G.
@@ -185,6 +185,7 @@ Code for the pause, the flow files, `/dryrun`, and the repair PR is on `feat/ove
 
 ## Log
 
+- 2026-11-30 22:22: (grok) PR #9 merged to `main` as `0888b46` and deployed with `update.sh` on brain, tiktok, clapper, and overseer. Instagram and web were left as they were. `AUTO_REPAIR=1` is set on overseer (env backup `/etc/uploader.env.bak-20261130-2216`). `login:clapper` is green. No dry-run and no post. brain 82.6°C, web 85.9°C, overseer 81.0°C.
 - 2026-11-30 21:16: (grok) Pixel is ready on clapper. `adb get-state` is `device`, USB id `18d1:4ee7`, live `/check` HTTP 200, Clapper package installed. No test post. Overseer `login:clapper` still shows the 20:10 ET HTTP 500; next sweep ~02:10 ET. Did not restart overseer. User said skip Instagram. Fleet SSH targets other than insta were green on overseer at 21:16. brain 84.2°C and web 84.8°C, both flagged hot. G7 not ticked.
 - 2026-11-30 20:36: (grok) Overseer is back (boot 20:09 ET). Root is already 29G, so no expand and no reboot. Temp 74.1°C, `throttled=0x0`. Web's 2026-11-30 03:57 archive is on overseer; backup timers are not the bug. Self-repair code is written on `feat/overseer-self-repair`: idle-only restart, backup rerun, disk allowlist, pause after two flow failures, local-first classify, dry-run before Post/Share, PR, no merge and no post. A failed `update.sh` does not resume the lane. Unit tests cover the pure checks. Not deployed. `AUTO_REPAIR` not enabled. L3 and L3R stay open. Tailscale SSH from overseer still needs one browser approval before fleet repairs can SSH. insta is still offline. The Pixel still needs USB debugging.
 - 2026-11-30 19:57: (grok) Read-only audit. No box changes, no backups started, no reboot. insta and overseer off the tailnet. tiktok logged in. clapper `/check` 500 confirmed (ADB does not see the Pixel; `ensure_device` substring bug hides the error). Backup timers succeeded this morning on brain, tiktok, clapper, and overseer's archive reached brain. `ALERT_URL` is set in that archive. Garlic and MSI LM Studio answered. Tailscale SSH still requires a browser check. Phase 3 self-repair design shown to the user, not built. L0 repo fixes (nginx reload, README Pi 5) are already on `main`; the three reachable Pis still run `19852ab`.
