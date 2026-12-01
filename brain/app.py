@@ -20,6 +20,8 @@ from pathlib import Path
 import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 
+from brain.pause import should_pause
+
 log = logging.getLogger("brain")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -65,6 +67,11 @@ def init_db():
             "check the platform before retrying', updated=? WHERE status='running'",
             (time.time(),),
         )
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS lane_pause (
+                platform TEXT PRIMARY KEY, paused INTEGER NOT NULL,
+                reason TEXT, updated REAL)"""
+        )
 
 
 def row_to_dict(r: sqlite3.Row) -> dict:
@@ -73,7 +80,46 @@ def row_to_dict(r: sqlite3.Row) -> dict:
     return d
 
 
+def is_paused(platform: str) -> bool:
+    with db() as con:
+        row = con.execute("SELECT paused FROM lane_pause WHERE platform=?", (platform,)).fetchone()
+    return bool(row and row["paused"])
+
+
+def pause_snapshot() -> dict:
+    with db() as con:
+        rows = con.execute("SELECT platform, paused, reason, updated FROM lane_pause").fetchall()
+    known = {row["platform"]: {"paused": bool(row["paused"]), "reason": row["reason"] or "",
+                               "updated": row["updated"]} for row in rows}
+    for name in LANES:
+        known.setdefault(name, {"paused": False, "reason": "", "updated": None})
+    return known
+
+
+def consider_pause(platform: str):
+    """Pause the lane after two flow-step failures in a row. A success clears the streak."""
+    with db() as con:
+        rows = con.execute(
+            "SELECT id, status, detail FROM jobs WHERE platform=? AND status IN ('done', 'failed') "
+            "ORDER BY updated DESC LIMIT 5",
+            (platform,),
+        ).fetchall()
+    if not should_pause([(row["status"], row["detail"] or "") for row in rows]):
+        return
+    newest = rows[0]
+    reason = f"{newest['id']}: {(newest['detail'] or '')[:240]}"
+    with db() as con:
+        con.execute(
+            "INSERT INTO lane_pause (platform, paused, reason, updated) VALUES (?,?,?,?) "
+            "ON CONFLICT(platform) DO UPDATE SET paused=1, reason=excluded.reason, updated=excluded.updated",
+            (platform, 1, reason, time.time()),
+        )
+    log.warning("paused %s after repeated flow failures", platform)
+
+
 def claim_next(platform: str):
+    if is_paused(platform):
+        return None
     con = db()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -146,7 +192,8 @@ async def run_job(job: dict):
                 time.time() + delay,
             )
             return
-        await asyncio.to_thread(set_status, jid, "failed", f"lane unreachable: {e}")
+        detail = f"lane unreachable: {e}"
+        await asyncio.to_thread(set_status, jid, "failed", detail)
         await notify(jid)
         return
     except httpx.HTTPError as e:
@@ -165,7 +212,9 @@ async def run_job(job: dict):
         await asyncio.to_thread(set_status, jid, "done", resp.text)
         media.unlink(missing_ok=True)
     else:
-        await asyncio.to_thread(set_status, jid, "failed", f"HTTP {resp.status_code}: {resp.text}")
+        detail = f"HTTP {resp.status_code}: {resp.text}"
+        await asyncio.to_thread(set_status, jid, "failed", detail)
+        await asyncio.to_thread(consider_pause, platform)
     await notify(jid)
 
 
@@ -279,6 +328,37 @@ async def retry(job_id: str):
     return {"job_id": job_id, "status": "queued"}
 
 
+@app.get("/lanes", dependencies=[Depends(auth)])
+async def lanes():
+    return await asyncio.to_thread(pause_snapshot)
+
+
+@app.post("/lanes/{platform}/pause", dependencies=[Depends(auth)])
+async def pause_lane(platform: str):
+    if platform not in LANES:
+        raise HTTPException(404, "no such lane")
+    with db() as con:
+        con.execute(
+            "INSERT INTO lane_pause (platform, paused, reason, updated) VALUES (?,?,?,?) "
+            "ON CONFLICT(platform) DO UPDATE SET paused=1, reason=excluded.reason, updated=excluded.updated",
+            (platform, 1, "paused by hand", time.time()),
+        )
+    return {"platform": platform, "paused": True}
+
+
+@app.post("/lanes/{platform}/resume", dependencies=[Depends(auth)])
+async def resume_lane(platform: str):
+    if platform not in LANES:
+        raise HTTPException(404, "no such lane")
+    with db() as con:
+        con.execute(
+            "INSERT INTO lane_pause (platform, paused, reason, updated) VALUES (?,?,?,?) "
+            "ON CONFLICT(platform) DO UPDATE SET paused=0, reason=excluded.reason, updated=excluded.updated",
+            (platform, 0, "", time.time()),
+        )
+    return {"platform": platform, "paused": False}
+
+
 @app.get("/health")
 async def health():
     out = {"brain": "ok", "lanes": {}}
@@ -289,4 +369,5 @@ async def health():
                 out["lanes"][name] = r.json() if r.status_code == 200 else f"HTTP {r.status_code}"
             except Exception as e:
                 out["lanes"][name] = f"unreachable: {type(e).__name__}"
+    out["paused"] = {name: info["paused"] for name, info in pause_snapshot().items()}
     return out

@@ -14,11 +14,14 @@ import getpass
 import json
 import logging
 import os
+import re
 import socket
 import time
 from typing import Awaitable, Callable, Optional
 
 import httpx
+
+from overseer.guardrails import BACKUP_COOLDOWN, BACKUP_RERUN, disk_script, restart_decision, under_cap
 
 log = logging.getLogger("overseer.fleet")
 
@@ -37,6 +40,7 @@ TEMP_WARN = float(os.environ.get("TEMP_WARN_C", "80"))
 # restart a role's units when its health check is DOWN but the Pi still answers SSH. Off by default:
 # restarting a lane mid-post can leave a half-made post (it is never auto-retried, only alerted).
 AUTO_RESTART = os.environ.get("AUTO_RESTART", "0") == "1"
+AUTO_REPAIR = os.environ.get("AUTO_REPAIR", "0") == "1"
 RESTART_COOLDOWN = float(os.environ.get("RESTART_COOLDOWN", "3600"))
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
             "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=10"]
@@ -91,6 +95,10 @@ _state: dict = {}
 _lanes: dict = {}
 SNAP: dict = {}           # host -> latest probe dict (+ problems, checked)
 _last_restart: dict = {}  # target -> ts
+_restart_times: dict = {}  # "host:unit" -> [timestamps]
+_restart_cap_alert: dict = {}
+_backup_at: dict = {}
+_disk_at: dict = {}
 _lane_token: Optional[str] = None
 
 
@@ -241,12 +249,93 @@ async def auto_restart():
                      f"{' '.join(FLEET[host])}: {res['output'][-300:]}", "default", "wrench")
 
 
+_UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._-]{0,80}")
+
+
+def _unit_ok(name: str) -> bool:
+    return bool(_UNIT_NAME.fullmatch(name or ""))
+
+
+async def _restart_dead_units():
+    for host, units in FLEET.items():
+        if host == SELF or _state.get(f"ssh:{host}", {}).get("ok") is not True:
+            continue
+        detail = _state.get(f"lane:{host}", {}).get("detail") or ""
+        states = (SNAP.get(host) or {}).get("units") or {}
+        for unit in units:
+            if not _unit_ok(unit):
+                continue
+            allowed, why = restart_decision(host, states.get(unit), detail, host == SELF)
+            if not allowed:
+                continue
+            key = f"{host}:{unit}"
+            times = _restart_times.setdefault(key, [])
+            now = time.time()
+            if not under_cap(times, now):
+                if now - _restart_cap_alert.get(key, 0) > RESTART_COOLDOWN:
+                    _restart_cap_alert[key] = now
+                    await _alert(f"Restart cap: {host}",
+                                 f"{unit} is still down and already restarted 3 times this hour. Leaving it.",
+                                 "high", "warning")
+                continue
+            rc, out = await run(host, f"sudo -n systemctl restart {unit} && systemctl is-active {unit}", timeout=120)
+            times.append(now)
+            await _alert(f"Auto-restart: {unit}",
+                         f"{why} on {host}. exit {rc}: {out[-300:]}", "default", "wrench")
+
+
+async def _rerun_backups():
+    for host in FLEET:
+        if host == SELF:
+            continue
+        if _state.get(f"backup:{host}", {}).get("ok") is not False:
+            continue
+        if _state.get(f"ssh:{host}", {}).get("ok") is not True:
+            continue
+        if time.time() - _backup_at.get(host, 0) < BACKUP_COOLDOWN:
+            continue
+        _backup_at[host] = time.time()
+        rc, out = await run(host, BACKUP_RERUN, timeout=600)
+        await _alert(f"Backup rerun: {host}", f"exit {rc}: {out[-300:]}", "default", "wrench")
+
+
+async def _clear_disks():
+    home = f"/home/{PI_USER}"
+    try:
+        script = disk_script(home)
+    except ValueError as exc:
+        log.warning("disk cleanup refused: %s", exc)
+        return
+    for host, snap in list(SNAP.items()):
+        if (snap or {}).get("disk_pct", 0) < DISK_WARN:
+            continue
+        if host != SELF and _state.get(f"ssh:{host}", {}).get("ok") is not True:
+            continue
+        if time.time() - _disk_at.get(host, 0) < BACKUP_COOLDOWN:
+            continue
+        _disk_at[host] = time.time()
+        rc, out = await run(host, script, timeout=180)
+        await _alert(f"Disk cleanup: {host}",
+                     f"disk was {snap.get('disk_pct')}%. exit {rc}: {out[-300:]}", "default", "wrench")
+
+
+async def remediate():
+    await _restart_dead_units()
+    await _rerun_backups()
+    await _clear_disks()
+    from overseer import repair
+    await repair.maybe_repair()
+
+
 async def fleet_loop():
     next_login = time.time() + LOGIN_FIRST_DELAY
     while True:
         try:
             await asyncio.gather(*(check_host(h) for h in FLEET))
-            await auto_restart()
+            if AUTO_REPAIR:
+                await remediate()
+            else:
+                await auto_restart()
             if LOGIN_LANES and time.time() >= next_login:
                 next_login = time.time() + LOGIN_INTERVAL
                 await logins_once()

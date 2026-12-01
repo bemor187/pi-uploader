@@ -19,6 +19,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from lanes.common.adb_state import adb_state_is_device
 from lanes.common.lane import DEBUG_DIR, LaneError, create_app
 
 ADB = os.environ.get("ADB", "adb")
@@ -51,7 +52,7 @@ async def shell(cmd: str, **kw) -> str:
 # ------------------------------------------------------------- device prep
 async def ensure_device():
     out = await adb("get-state", check=False, timeout=15)
-    if "device" not in out:
+    if not adb_state_is_device(out):
         raise LaneError(f"phone not available over adb ({out.strip()}); check USB cable and debugging authorization")
     await shell("input keyevent KEYCODE_WAKEUP")
     await shell("wm dismiss-keyguard", check=False)   # works when no PIN/pattern is set
