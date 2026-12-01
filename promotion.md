@@ -1,6 +1,6 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-11-29 (America/New_York).
+Last reviewed: 2026-11-30 (America/New_York).
 
 ## What it is
 
@@ -11,12 +11,13 @@ This is the stack behind those social lanes. Shameless Promotion does not operat
 ## Current status
 
 - Architecture is in place: brain, three lanes, web dashboard, overseer that watches and alerts.
-- **Only 1 of 3 lanes is in a usable login state: TikTok.** Instagram is not logged in (Meta rejects logins made on the Pi; login has to be exported from a PC). The Instagram Pi has been off the tailnet since about 9:30 PM ET on 2026-11-28 (power or Wi-Fi; needs someone on site). Clapper's ADB cannot see the Pixel (USB debugging off or not authorized).
+- **Only 1 of 3 lanes is usable tonight (checked 2026-11-30 19:55 ET).** TikTok's `/check` returned `logged_in: true`. The Instagram Pi is still off the tailnet (last seen ~9:38 PM ET on 2026-11-28). Clapper's lane process is up, but `/check` returns HTTP 500: the Pixel is on USB (`18d1:4eea`) and ADB reports no device.
 - **Not self-healing.** The overseer monitors and alerts. `AUTO_RESTART` is off. The L3 / L3R repair loop is designed and the repair keys are loaded (L3R.0, 2026-11-28). A mock TikTok selector repair was tested with Garlic (the PS4 9B) on 2026-11-28 (first try, about 4 seconds, corrected step JSON only). It does not fix a live lane when a site changes its upload flow.
 - Claude Code 2.1.332 was installed on the overseer on 2026-11-28 and a subscription token test returned READY. Claude Code is **deferred** from the default repair order (Brian's decision that night). Default planned order is garlic, then gemini, groq, openrouter, deepseek. This is staging, not a live repairer.
 - Loop L0 (housekeeping) closed overnight into 2026-11-29: nginx on the web box actually reloads, README hardware rows match the current Pi 5s, `goals.sh` gained P-checks. PR #5 merged.
-- Stale backups were re-sent by hand early 2026-11-29; tell that as a fix, not as "backups were always current."
-- Heat is a real problem (brain and web have been flagged around 81–82°C). Coolers are planned, not done.
+- Nightly backups on brain, tiktok and clapper succeeded on their own at about 03:40–03:50 ET on 2026-11-30 and the Taildrop send to overseer succeeded. The earlier "134 h stale" gap was real; it is not the current state of those three. Web's timer was not read (no SSH). Overseer itself has been off the tailnet since about 6:30 PM ET the same day, so the monitor is not watching.
+- Heat is a real problem. brain measured 82.3°C at 7:56 PM ET (`throttled=0xe0000`, soft temp limit already hit). tiktok and clapper were about 51–52°C with no throttle flags. Coolers are planned, not done.
+- Garlic (PS4, port 8080) answered HTTP 200 during this audit. The MSI's LM Studio on port 1234 answered; Ollama on the MSI did not.
 - claude-auto (a separate public repo) is a Windows PowerShell launcher for Claude Code when a usage limit hits. It is **not** installed on the Pis (it is Windows-only). The documented tie is this weekend's Claude Code work: Claude Code on the overseer for a future (deferred) repairer, and claude-auto on Windows.
 
 ## Real milestones
