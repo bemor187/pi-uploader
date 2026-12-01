@@ -27,19 +27,24 @@ Real posts are public (or Only me on TikTok). Make a test post only with the use
 - New settings go in `uploader.env.example` and the README, with a safe default (off).
 - Secrets live only in `/etc/uploader.env` on each Pi. Never commit tokens.
 
-## State at handoff (2026-11-28 18:30)
+## State at handoff (2026-11-30 19:57 ET)
 
-All 6 Pis are up on proper power supplies (`throttled=0` everywhere). overseer reaches every Pi over SSH and every role service is active with no failed units.
-**Working:** brain, tiktok (logged in; 2 test posts done), clapper lane (1 test post done), web + PI//GRID dashboard (queue and fleet metrics now visible), overseer (ntfy alerts, MSI and local Ollama agents, fleet checks).
-**Not working:** insta not logged in (G6), clapper `/check` returns HTTP 500 because ADB doesn't see the Pixel (G7), tiktok and web backups are 134 h old, garlic (PS4) unreachable (fine if it's off).
+Live read-only audit from the MSI. LAN SSH worked for brain (`192.168.1.156`), tiktok (`192.168.1.202`) and clapper (`192.168.1.209`). Tailscale SSH is **not** accept mode: both the MSI and tiktok got `Tailscale SSH requires an additional check` (browser URL). Do not put those one-time URLs in git.
+**Up:** brain (Pi 5, `uploader-brain` + nginx, root 29G, 82.3°C, `throttled=0xe0000` = soft temp limit / throttling / freq cap have occurred, not under-voltage now), tiktok (Pi 4, lane active, **logged_in true** on `/check`, 52.5°C, `throttled=0x0`), clapper (Pi 4, lane active, 51.1°C, `throttled=0x0`), web (HTTP `/health` ok, hub `config.json` deployed 2026-11-29 00:08 EST, brain and overseer tokens on). MSI LM Studio `:1234` answers; model `qwen2.5-coder-7b-instruct-abliterated` is listed. Garlic `192.168.1.200:8080/v1/models` returned HTTP 200 from the MSI and from brain (8 ms).
+**Down:** insta (tailnet offline, last seen 2026-11-29 02:38 UTC / 21:38 ET 2026-11-28, ping timeout; login not rechecked). overseer (tailnet offline, last seen 2026-11-30 23:30 UTC / 18:30 ET, ping timeout). Because overseer is down, `http://web/api/overseer/health` and `/fleet` return `{"_hub_down":"upstream unreachable"}`. Same for `/api/lane/insta/health`. MSI Ollama `:11434` is not listening.
+**Clapper `/check`:** HTTP 500, body `Internal Server Error`. `adb get-state` is `no devices/emulators found`. `lsusb` still shows `18d1:4eea` Google Pixel. Journal: `ensure_device()` treats that string as success (`"device" in out`), then `adb shell input keyevent KEYCODE_WAKEUP` raises an uncaught `LaneError`. Needs the user at the phone. Code fix not applied.
+**Backups:** timers are enabled and last night succeeded on brain (03:50 ET), tiktok (03:41, 19M, `sent to overseer`) and clapper (03:43). Overseer's own 03:50 archive is on brain at `/var/backups/pi-stack/overseer/overseer-20261130-035036.tgz`. The 134 h stale-backup item is fixed for those three. Web's timer was not read (no SSH). Do not start a new backup while overseer is offline: `backup.sh` exits 2 when the Taildrop send fails.
+**ALERT_URL:** set in that 03:50 overseer archive (`https://ntfy.sh/…`, value not copied here). Live `/etc/uploader.env` was not read. `AUTO_RESTART` is absent from that file, so the code default off still applies. Repair key names are present; values were not copied.
+**Repo vs Pis:** GitHub `main` is `d242b08`. `web-hub.sh` already reloads nginx (L0, `edabafd`) and the README table already says web and overseer are Pi 5 4GB. brain, tiktok and clapper are still checked out and deployed at `19852ab` (2026-11-22). Web's git rev was not read.
+**Not verified:** overseer rootfs size (machine is off; 2026-11-29 handoff said ~29G). Phase 3 self-repair was designed in chat and not built.
 
-Fixed today (2026-11-28; details in Log): overseer `LANE_TOKEN` didn't match brain's; web was missing `API_TOKEN`/`TASK_TOKEN` and nginx hadn't been reloaded; the tailnet SSH rule was "check" mode, which blocked overseer's unattended SSH.
+Historical (2026-11-28, see Log): overseer `LANE_TOKEN` was copied from brain; web got its dashboard tokens. The tailnet SSH rule was switched to `accept` that day. The 2026-11-30 audit found it back in `check` mode.
 
 ## Phase 1 goals (in order)
 
 | ✓ | Goal | Verify | Fix |
 |---|---|---|---|
-| [x] | G1 All 6 Pis on Tailscale + SSH | `goals.sh G1` | Done. The tailnet SSH rule is now `accept` (no browser check) between the user's own devices. |
+| [x] | G1 All 6 Pis on Tailscale + SSH | `goals.sh G1` | Was `accept`. 2026-11-30 audit: rule is `check` again, and insta + overseer are offline, so G1 would fail until both are back and SSH is unattended. |
 | [x] | G2 Each role's services installed + active | `goals.sh G2` | Re-run bootstrap on that Pi (README §1, §4b). |
 | [x] | G3 brain reaches all lanes | `goals.sh G3` | `journalctl -u uploader-lane@<lane>`; check `LANE_*` URLs in brain's env. |
 | [x] | G4 overseer green + ntfy alerts | `goals.sh G4` | `ALERT_URL` in overseer's env, `sudo systemctl restart overseer`. |
@@ -161,13 +166,13 @@ Proof it works: on 2026-11-28 garlic fixed a mock version of the 11-22 TikTok br
 
 ## Blockers
 
-- **HUMAN — Instagram login** (G6). Meta rejects logins made on the Pi; use `scripts/export-login.py` from the PC.
-- **HUMAN — insta offline** (G1–G3, G6, G8, G9). Off the tailnet since about 21:30 on 2026-11-28, no ping; it's a power or Wi-Fi problem, so it needs someone at the Pi. Power-cycle it, then `goals.sh G1`, and run `update.sh` there (G8).
-- **HUMAN — Pixel not seen on clapper** (G7). It's on USB (`18d1:4eea`, only audio/MIDI interfaces) but has no ADB interface, so USB debugging is off or not authorised. Unlock it, turn on Developer options → USB debugging, accept "Allow USB debugging" (tick "Always allow"). `ssh bemor@clapper adb devices` should show `device`.
-- **HUMAN — heat** (G4): brain and web at 82°C, flagged hot by overseer. Coolers needed (L10.1).
-- **OK — overseer under-voltage flag** (G4): set once at 21:40:56 on 2026-11-28 during the Claude Code install (voltage normalised in 2 s). The flag clears only on reboot; `sudo reboot` on overseer, with the user's OK.
+- **HUMAN — overseer offline** (since ~18:30 ET 2026-11-30). No ping, no SSH. Power or Wi-Fi. Rootfs size, live `ALERT_URL`, and fleet alerts cannot be rechecked until it is back. Do not reboot it for the old under-voltage flag until the user says it is on and `df` is checked.
+- **HUMAN — insta offline** (since ~21:38 ET 2026-11-28). No ping. Power-cycle, then `goals.sh G1`, then `update.sh` (these Pis are still on `19852ab`). Login (G6) is still a separate step after it is up: `python scripts/export-login.py insta` from the PC.
+- **HUMAN — Pixel not seen on clapper** (G7). Confirmed 2026-11-30 19:55 ET. USB shows `18d1:4eea` but `adb get-state` is `no devices/emulators found`, and `/check` is HTTP 500. Unlock the Pixel, USB debugging on, accept "Allow USB debugging". `ssh bemor@clapper adb devices` should show `device`.
+- **HUMAN — Tailscale SSH is check mode**, not accept. LAN sshd works for brain, tiktok and clapper with the MSI key. web's LAN sshd returns `Permission denied (publickey,password)`. web SSH needs a Tailscale SSH browser approval (or accept mode put back).
+- **HUMAN — heat:** brain 82.3°C at 19:56 ET (`throttled=0xe0000`). Coolers still needed (L10.1). tiktok and clapper are ~51–52°C and `throttled=0x0`. web's temp was not read.
 - **e-paper panel hardware** (refresh never completes). See `docs/epaper.md`. Parked.
-- garlic (PS4) agent unreachable while the PS4 is off; overseer falls back to msi, then local.
+- garlic was **reachable** at the audit (HTTP 200). It is not a current outage. Overseer cannot use it while overseer itself is down. MSI Ollama on `:11434` was not listening; LM Studio on `:1234` was.
 
 ## Open decisions (ask the user; don't build yet)
 
@@ -177,6 +182,7 @@ Proof it works: on 2026-11-28 garlic fixed a mock version of the 11-22 TikTok br
 
 ## Log
 
+- 2026-11-30 19:57: (grok) Read-only audit. No box changes, no backups started, no reboot. insta and overseer off the tailnet. tiktok logged in. clapper `/check` 500 confirmed (ADB does not see the Pixel; `ensure_device` substring bug hides the error). Backup timers succeeded this morning on brain, tiktok, clapper, and overseer's archive reached brain. `ALERT_URL` is set in that archive. Garlic and MSI LM Studio answered. Tailscale SSH still requires a browser check. Phase 3 self-repair design shown to the user, not built. L0 repo fixes (nginx reload, README Pi 5) are already on `main`; the three reachable Pis still run `19852ab`.
 - 2026-11-29 21:15: (claude) **overseer per-agent lock** (PR #6, deployed, `/health` 200): one request at a time per agent, monitor skips busy agents, `"wait": false` → skip busy / 409. **msi agent moved from Ollama to LM Studio**: with the user's OK, `/etc/uploader.env` msi entry is now `msi=openai:http://msi:1234|qwen2.5-coder-7b-instruct-abliterated` (backup `.bak-20261129-2110`). LM Studio on the MSI started with `lms server start --port 1234 --bind 0.0.0.0` (Tailscale reaches it; LAN is blocked because the MSI's Wi-Fi is a Public network). Tests: `/task` agent=msi → 200, msi / qwen2.5-coder-7b-instruct-abliterated, 50.8 s cold; unpinned → 200 via garlic in 0.4 s. G5 now checks `msi:1234`. Ollama on the MSI is still running (not stopped yet: waiting on the user). Also seen: insta unreachable, `os:overseer` 84°C + under-voltage (HUMAN: PSU/cooling).
 - 2026-11-29 00:15: (claude) **Loop L0 done** (PR #5, deployed on web, `goals.sh P0` PASS). L0.1: `web-hub.sh` runs `nginx -t && systemctl reload nginx`; tested with a wrong-`API_TOKEN` copy of web's env via `ENVF=` (401, then 200 with the real env, no manual reload; `/etc/uploader.env` untouched). Note: nginx reloads gracefully, so allow 1–3 s before testing. L0.2: README web/overseer rows now say Pi 5 4GB. L0.3: `goals.sh P` / `P<n>`, kept out of the default run. L1.4 (backups) and L1.5 (overseer rootfs is already 29G) ticked. L1 is now waiting only on HUMAN/OK items (G6, G7, G9) and G10 (last).
 - 2026-11-29 00:10: (claude) Loop run. **G4 backups:** tiktok and web had backed up locally every night, but their Taildrop sends failed while overseer was down (current boot began 2026-11-28 17:00) and `backup.sh` doesn't retry. Re-sent the latest of each by hand; `backup:tiktok`/`backup:web` are green. **G7 was a false PASS:** `adb get-state` prints "no devices/emulators found", which matched `*device*`; it's now an exact match in goals.sh, and G7 correctly fails (the Pixel has no ADB interface; HUMAN). insta is offline again (HUMAN). G4's other failures are HUMAN/OK (insta, heat, overseer under-voltage flag). Moving on to L0 while Phase 1 waits on the user.
