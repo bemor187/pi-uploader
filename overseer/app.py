@@ -41,7 +41,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from overseer import fleet
+from overseer import fleet, repair
 
 log = logging.getLogger("overseer")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -387,8 +387,9 @@ async def lifespan(app: FastAPI):
     init_db()
     log.info("agents (priority order): %s", [a["name"] for a in AGENTS])
     fleet.init(record, alert, add_event, STATE, LANES)
-    log.info("fleet (ssh as %s): %s; auto-restart %s", fleet.PI_USER, list(fleet.FLEET),
-             "on" if fleet.AUTO_RESTART else "off")
+    repair.init(alert, ask, AGENTS, fleet.run, db, q, API_TOKEN, BRAIN_URL)
+    log.info("fleet (ssh as %s): %s; auto-restart %s; auto-repair %s", fleet.PI_USER, list(fleet.FLEET),
+             "on" if fleet.AUTO_RESTART else "off", "on" if repair.AUTO_REPAIR else "off")
     tasks_ = [asyncio.create_task(monitor_loop()), asyncio.create_task(fleet.fleet_loop())]
     yield
     for t in tasks_:
@@ -464,6 +465,12 @@ async def fleet_action(host: str, action: str, lines: int = 200):
         return await fleet.do_action(host, action, lines)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/repairs", dependencies=[Depends(auth)])
+async def repairs(limit: int = 20):
+    """Repair attempts. Details are redacted before they are stored."""
+    return await asyncio.to_thread(repair.recent, min(limit, 100))
 
 
 @app.get("/backups")

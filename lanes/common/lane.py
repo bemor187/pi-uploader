@@ -10,7 +10,7 @@ import shutil
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -20,13 +20,22 @@ DEBUG_DIR = WORK / "debug"
 
 
 class LaneError(Exception):
-    """Raised by a lane with a human-readable reason."""
+    """Raised by a lane with a human-readable reason.
+
+    flow=True marks a broken page step. Brain pauses the lane after two of
+    those in a row. Login errors and post-click errors stay flow=False.
+    """
+
+    def __init__(self, message: str, *, flow: bool = False):
+        super().__init__(("flow: " + message) if flow and not message.startswith("flow:") else message)
+        self.flow = flow
 
 
 def create_app(
     name: str,
     upload_fn: Callable[[Path, str, str], Awaitable[dict]],
     check_fn: Optional[Callable[[], Awaitable[dict]]] = None,
+    dry_fn: Optional[Callable[[Optional[dict]], Awaitable[dict]]] = None,
 ) -> FastAPI:
     WORK.mkdir(parents=True, exist_ok=True)
     DEBUG_DIR.mkdir(parents=True, exist_ok=True)
@@ -74,6 +83,28 @@ def create_app(
             if lock.locked():
                 raise HTTPException(409, "busy")
             async with lock:
-                return await check_fn()
+                try:
+                    return await check_fn()
+                except LaneError as e:
+                    raise HTTPException(500, str(e))
+                except Exception as e:
+                    log.exception("check crashed")
+                    raise HTTPException(500, f"{type(e).__name__}: {e}")
+
+    if dry_fn:
+        @app.post("/dryrun", dependencies=[Depends(auth)])
+        async def dryrun(body: Optional[dict] = Body(default=None)):
+            """Walk the flow up to, but never clicking, Post or Share."""
+            if lock.locked():
+                raise HTTPException(409, "busy")
+            async with lock:
+                try:
+                    result = await dry_fn((body or {}).get("flow"))
+                except LaneError as e:
+                    return {"ok": False, "error": str(e)}
+                except Exception as e:
+                    log.exception("dry run crashed")
+                    return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            return result if isinstance(result, dict) else {"ok": True, "detail": str(result)}
 
     return app

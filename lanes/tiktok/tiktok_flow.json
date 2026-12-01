@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "steps": [
+    {"id": "file_input", "action": "set_file", "selector": "input[type=\"file\"]"},
+    {"id": "caption", "action": "fill_caption", "selector": "div[contenteditable=\"true\"]"},
+    {"id": "visibility_label", "action": "read", "text": "Who can (see this post|watch this video)"},
+    {"id": "post", "action": "post", "selector": "button[data-e2e=\"post_video_button\"]", "name": "Post", "final": true}
+  ]
+}

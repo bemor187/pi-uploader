@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "steps": [
+    {"id": "create", "action": "click", "selector": "svg[aria-label=\"New post\"], svg[aria-label=\"Create\"]"},
+    {"id": "file_input", "action": "set_file", "selector": "div[role=\"dialog\"] input[type=\"file\"], form[enctype] input[type=\"file\"]"},
+    {"id": "caption", "action": "fill_caption", "selector": "div[aria-label^=\"Write a caption\"][contenteditable=\"true\"]"},
+    {"id": "share", "action": "share", "name": "Share", "final": true}
+  ]
+}
