@@ -60,9 +60,22 @@ echo "backup: $FILE ($(du -h "$FILE" | cut -f1))"
 ls -1t "$OUT"/"$HOST"-*.tgz 2>/dev/null | tail -n +"$((KEEP + 1))" | xargs -r rm -f
 
 if [[ "${NO_SEND:-0}" != 1 ]]; then
-  if tailscale file cp "$FILE" "$SEND_TO:" 2>/tmp/backup-send.err; then
-    echo "sent to $SEND_TO"
-  else
-    echo "WARNING: could not send to $SEND_TO: $(cat /tmp/backup-send.err)"; exit 2
+  # One 502 from Taildrop used to fail the oneshot after the local tarball
+  # was already written. Retry twice. Still exit 2 if every try fails.
+  send_ok=0
+  for attempt in 1 2 3; do
+    if tailscale file cp "$FILE" "$SEND_TO:" 2>/tmp/backup-send.err; then
+      echo "sent to $SEND_TO"
+      send_ok=1
+      break
+    fi
+    if [[ "$attempt" -lt 3 ]]; then
+      echo "WARNING: send to $SEND_TO failed (try $attempt of 3); retrying in 15s"
+      sleep 15
+    fi
+  done
+  if [[ "$send_ok" -ne 1 ]]; then
+    echo "WARNING: could not send to $SEND_TO: $(cat /tmp/backup-send.err)"
+    exit 2
   fi
 fi
