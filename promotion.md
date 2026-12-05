@@ -1,6 +1,16 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-11-30 22:22 (America/New_York).
+Last reviewed: 2026-12-05 (America/New_York).
+
+## 2026-12-05 — Backup send retries a Taildrop 502
+
+**What's new:** `scripts/backup.sh` tries `tailscale file cp` three times, 15 seconds apart, before it exits 2. The local tarball is still written first. Nothing was deployed.
+
+**How we got here:** From this MSI, `ssh -o BatchMode=yes bemor@brain`, web, tiktok, and insta all answered. On each host `pi-backup.service` was inactive with Result=success. The journals still have one `502 Bad Gateway` from `tailscale file cp` on 2026-12-01 (brain 03:49:54, web 03:33:54, tiktok 03:58:05), and a successful `sent to overseer` on 2026-12-05. HANDOFF already noted on 2026-11-29 that a failed send does not retry. Insta was up 14 minutes at 17:14 ET, and its timer last ran 2026-12-05 03:31:47 EST.
+
+**Interesting facts:** ExecMainStatus was 0 on brain, web, tiktok, and insta during this check. The service is not failed right now. A retry would not have changed today's successful send. It covers the next transient 502 so systemd does not mark the oneshot failed after the archive already exists.
+
+**Hook:** The nightly backup keeps its tarball, then tries Taildrop three times before it gives up.
 
 ## 2026-11-30 — Overseer can draft a fix, and it is not switched on
 
