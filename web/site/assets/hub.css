@@ -68,6 +68,9 @@ h2.sec::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(
 .host .role{font-size:11px;color:var(--muted);letter-spacing:.14em;text-transform:uppercase}
 .host.down{border-color:rgba(255,45,106,.6);box-shadow:0 0 22px rgba(255,45,106,.18)}
 .host.up{border-color:rgba(125,255,154,.28)}
+.host.stale{opacity:.45;filter:grayscale(1);border-color:rgba(255,255,255,.16);box-shadow:none}
+.host.stale .dot{background:var(--muted);color:var(--muted);animation:none}
+.chip.stale{color:var(--muted)}
 .bars{margin-top:10px;display:grid;gap:6px}
 .bar{font-family:var(--mono);font-size:11px;color:var(--muted);display:grid;grid-template-columns:54px 1fr 52px;gap:8px;align-items:center}
 .bar .t{height:6px;background:rgba(255,255,255,.06);position:relative;overflow:hidden}

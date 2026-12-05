@@ -77,12 +77,15 @@ function hostView(h) {
   if (r.ok && r.data && r.data.busy) why = "busy (posting)";
   const f = (state.fleet && state.fleet[h.name]) || null;
   const osT = tg["os:" + h.name];
-  const m = f ? f : parseOs(osT && osT.detail);
-  const problems = (f && Array.isArray(f.problems) && f.problems) || (osT && osT.ok === false ? [osT.detail] : []);
-  if (status === "up" && problems.length) status = "warn";
+  const stale = !!(f && f.stale);
+  const m = stale ? {} : (f ? f : parseOs(osT && osT.detail));
+  const problems = stale ? [] : ((f && Array.isArray(f.problems) && f.problems) || (osT && osT.ok === false ? [osT.detail] : []));
+  if (stale) { status = "stale"; why = (f.problem ? f.problem + " · " : "") + "metrics stale"; }
+  else if (f && f.problem) { status = "down"; why = f.problem; }
+  else if (status === "up" && problems.length) status = "warn";
   const lg = h.login ? tg[h.login] : null;
   const ssh = (f && f.ssh) || (tg["ssh:" + h.name] && tg["ssh:" + h.name].detail) || null;
-  return { status, why, m, problems, lg, ssh, units: f && f.units, uptime: f && f.uptime_h, checked: (f && f.checked) || (osT && osT.checked) };
+  return { status, why, m, problems, lg, ssh, units: stale ? null : (f && f.units), uptime: stale ? null : (f && f.uptime_h), checked: stale ? null : ((f && f.checked) || (osT && osT.checked)), stale, lastOk: f && f.last_ok, problem: f && f.problem };
 }
 
 function bar(label, v, unit, hiAt) {
@@ -102,7 +105,7 @@ function renderHosts(el) {
       <div class="kv">link: <b>${esc(v.why)}</b>${v.uptime != null ? ` · up <b>${esc(v.uptime)}h</b>` : ""}${num(v.m.load1) !== null ? ` · load <b>${v.m.load1}</b>` : ""}</div>
       ${login}${units}
       ${v.problems.length ? `<div class="note bad">${v.problems.map(esc).join("<br>")}</div>` : ""}
-      <div class="kv">metrics: <b>${v.checked ? ago(v.checked) : "—"}</b></div>
+      <div class="kv">${v.stale ? `metrics: <b>stale</b> · last ok <b>${ago(v.lastOk)}</b>` : (v.problem ? `metrics: <b>failed</b> (${esc(v.problem)}) · last ok <b>${ago(v.lastOk)}</b>` : `metrics: <b>${v.checked ? ago(v.checked) : "—"}</b>`)}</div>
     </article>`;
   }).join("");
 }
