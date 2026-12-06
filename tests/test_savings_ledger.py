@@ -257,6 +257,26 @@ class LaneScoreTests(unittest.TestCase):
         msi = next(row for row in view["lanes"] if row["lane"] == "msi")
         self.assertEqual(msi["pass"], 1)
 
+    def test_twelve_failures_retire_and_a_reset_returns_trial(self):
+        now = 1_700_000_000
+        fails = [job(ts=now, lane="mac", outcome="fail") for _ in range(12)]
+        retired = ledger.summarize(fails, prices(), now)["lanes"][0]
+        self.assertEqual(retired["fail"], 12)
+        self.assertEqual(retired["pass"], 0)
+        self.assertLess(retired["score"], 0.5)
+        self.assertEqual(retired["score"], round(1 / 14, 4))
+        self.assertEqual(retired["verdict"], "retired")
+        self.assertEqual(retired["status"], "down")
+        self.assertEqual(retired["recent"], "F" * 12)
+        reset = ledger.summarize(
+            fails + [{"record": "reset", "lane": "mac", "ts": now + 1}],
+            prices(), now + 2)["lanes"][0]
+        self.assertEqual(reset["verdict"], "trial")
+        self.assertIsNone(reset["score"])
+        self.assertEqual(reset["fail"], 0)
+        self.assertEqual(reset["recent"], "")
+        self.assertNotIn("status", reset)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
