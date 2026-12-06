@@ -14,7 +14,8 @@ GET  /health    overseer ok + latest monitor snapshot (no auth)
 GET  /fleet     per-Pi OS snapshot over SSH (disk, mem, temp, power, units)   [see fleet.py]
 POST /fleet/{host}/{action}   allowlisted: status logs check restart update reboot
 POST /ledger   append one savings record, or {"records":[...]}. Prompt text is dropped.
-GET  /savings  aggregated savings for the Pulse page. Numbers only, no prompt text.
+               record=reset clears one lane's perform-or-die score. It does not delete rows.
+GET  /savings  aggregated savings for the Pulse page, including lanes[]. Numbers only.
 GET  /          phone-friendly status page (no auth, read-only)
 
 Monitor (every MONITOR_INTERVAL s): every agent's Ollama, brain, each lane, and the other

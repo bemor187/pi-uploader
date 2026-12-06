@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-05 (America/New_York).
 
+## 2026-12-05 — The savings feed answers, and the lane scores are still in review
+
+**What's new:** Overseer now answers `GET /savings`. The live totals are all zero, and `offload_share` is null, because no delegated job has been posted yet. The Pulse page on the web Pi is still the older one. A follow-up branch adds the "AI lanes · perform or die" section and a `lanes` score on that feed. Neither is deployed.
+
+**How we got here:** PR #15 merged as `51505a7`. The ledger files were copied onto overseer by themselves, and overseer was restarted. `update.sh` was not used, so the live `fleet.py` from the open fleet PR stayed in place. The Pulse file was updated after PR #14 had already merged, so the new page is a separate branch.
+
+**Interesting facts:** Live files at 21:18 Pi local: `app.py` 29200 bytes, `ledger.py` 13553 bytes, `pricing.json` 2837 bytes. Backup `app.py.bak-20261205-2118` is 26258 bytes. `fleet.py` is still 20964 bytes from Dec 5 18:46. From the MSI, `/health` was HTTP 200 with overseer `ok` and down `agent:groq` plus `login:insta`. `/api/overseer/savings` was HTTP 200, 2138 bytes, 14 daily rows from 2026-11-23, and it had no `lanes` key. The new page file is 43880 bytes.
+
+**Hook:** The savings feed is live and empty. The lane scoreboard is written, and it is not on the Pis yet.
+
 ## 2026-12-05 — Pulse is on the web Pi, and the savings numbers are still pending
 
 **What's new:** `http://web/pulse/` is the live vitals page. Fleet heartbeat, per-Pi temps, and the upload tiles are real. The savings tiles still say the feed is pending, because overseer has no `GET /savings` yet.
