@@ -50,7 +50,7 @@ if [[ ${1:-} == --hive ]]; then hive; exit 0; fi
 echo "==> web hub: site -> $WEB"
 mkdir -p "$WEB/games" "$WEB/files" "$WEB/hub"
 # hub-owned folders are replaced wholesale; games/, files/ and anything else you add are never touched
-for d in assets dash queue tdt; do
+for d in assets dash queue pulse tdt; do
   rm -rf "$WEB/.$d.new"; cp -a "$APP/web/site/$d" "$WEB/.$d.new"
   rm -rf "$WEB/$d"; mv "$WEB/.$d.new" "$WEB/$d"
 done
@@ -58,7 +58,7 @@ done
 if [[ ! -f $WEB/index.html ]] || grep -q -e 'pi-web-hub' -e "setup.sh only writes it when it's missing" "$WEB/index.html"; then
   cp "$APP/web/site/index.html" "$WEB/index.html"
 else
-  echo "keeping your custom $WEB/index.html (the hub is still at /dash/, /queue/ and /tdt/)"
+  echo "keeping your custom $WEB/index.html (the hub is still at /dash/, /queue/, /pulse/ and /tdt/)"
 fi
 chown -R "$RUN_USER:$RUN_USER" "$WEB"
 
