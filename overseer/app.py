@@ -1,8 +1,11 @@
 """overseer: always-on AI tasker + cluster monitor.
 
 POST /task      {"prompt": "...", "system"?: "...", "agent"?: "msi", "model"?: "...", "wait"?: true}
-                Each agent serves ONE request at a time (per-agent lock; the PS4 chokes on two).
-                wait=false: skip a busy agent instead of queueing; HTTP 409 if every agent tried was busy.
+                Local agents serve one request at a time (the PS4 chokes on two).
+                A keyed cloud agent serves several, up to routing.agent_slots
+                (groq 5, nvidia 2, other cloud agents 2).
+                wait=false: skip an agent whose slots are full; HTTP 409 if every
+                agent tried was busy.
                 HTTP 429: the agent hit a provider quota. It is cooled down, not saved as a failed task.
                 Agents are Ollama or OpenAI-compatible (AGENTS=name=kind:URL|model|key=ENV_NAME).
                 key= is an environment-variable name, never the secret. Agents with a key are
@@ -92,9 +95,10 @@ def parse_agents(spec: str) -> list:
 
 AGENTS = parse_agents(os.environ.get("AGENTS", DEFAULT_AGENTS))
 
-# One request at a time per agent (GarlicLLM on the PS4 chokes on two; the MSI has 2 GB VRAM).
-# Single uvicorn worker, so an in-process asyncio.Lock serializes every caller of that agent.
-AGENT_LOCKS: dict = {}
+# Local agents: one chat at a time (GarlicLLM on the PS4 chokes on two; the MSI has 2 GB VRAM).
+# Cloud agents: a semaphore of routing.agent_slots. One uvicorn worker, so the
+# gate is in-process. HTTP 409 only when that agent's slots are all taken.
+AGENT_GATES: dict = {}
 
 
 class AgentBusy(Exception):
@@ -105,8 +109,27 @@ class AgentCooling(Exception):
     """Provider returned 429 or a quota error. Not a failed task."""
 
 
-def agent_lock(name: str) -> asyncio.Lock:
-    return AGENT_LOCKS.setdefault(name, asyncio.Lock())
+def agent_gate(agent: dict) -> asyncio.Semaphore:
+    name = agent["name"]
+    gate = AGENT_GATES.get(name)
+    if gate is None:
+        gate = asyncio.Semaphore(routing.agent_slots(agent))
+        AGENT_GATES[name] = gate
+    return gate
+
+
+def agent_lock(name: str) -> asyncio.Semaphore:
+    """Gate for a monitor probe. Prefer the gate ask() already opened."""
+    gate = AGENT_GATES.get(name)
+    if gate is not None:
+        return gate
+    agent = next((item for item in AGENTS if item["name"] == name), None)
+    if agent is None:
+        gate = asyncio.Semaphore(1)
+    else:
+        gate = asyncio.Semaphore(routing.agent_slots(agent))
+    AGENT_GATES[name] = gate
+    return gate
 
 # name -> {"ok": bool|None, "fails": int, "detail": str, "since": ts, "checked": ts, ...}
 STATE: dict = {}
@@ -279,7 +302,7 @@ async def monitor_once():
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=5)) as c:
         async def agent(a):
             if agent_lock(a["name"]).locked():
-                return  # busy answering a task: it's up, and a probe would be a 2nd request
+                return  # every slot is in use; a probe would be one more request
             if routing.cooling_left(a["name"]) > 0:
                 await record(f"agent:{a['name']}", True, "cooled")
                 return
@@ -356,10 +379,10 @@ async def ask(a: dict, model: str, prompt: str, system: str = "", timeout: float
               wait: bool = True):
     if routing.cooling_left(a["name"]) > 0:
         raise AgentCooling(a["name"])
-    lock = agent_lock(a["name"])
-    if not wait and lock.locked():
+    gate = agent_gate(a)
+    if not wait and gate.locked():
         raise AgentBusy(a["name"])
-    async with lock:
+    async with gate:
         if routing.cooling_left(a["name"]) > 0:
             raise AgentCooling(a["name"])
         return await _ask(a, model, prompt, system, timeout)
