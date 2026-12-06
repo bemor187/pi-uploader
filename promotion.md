@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-05 (America/New_York).
 
+## 2026-12-05 — Claude and Grok prices were re-read from the pricing pages
+
+**What's new:** `pricing.json` still prices Claude Code as Opus 5.5 at $4 input and $20 output per million, and Grok Build and Grok Bot as grok-4.7 at $2 input and $6 output per million. The Grok source is now the pricing page.
+
+**How we got here:** The Anthropic pricing page and the xAI pricing page were opened on 2026-12-05. `docs.x.ai/developers/pricing` redirects to `docs.grok.com/developers/pricing`. ChatGPT, Codex, and DeepSeek were not re-fetched.
+
+**Interesting facts:** Opus 5.5 fast mode on the Anthropic page is $8 / $40 and is not the rate in the file. Grok 4.7 Fast, for Cursor and Grok Build plans, is $4 / $12 under 200k prompt tokens and is not the public API rate. The public API rate under 200k is $2 / $6. At or above 200k, grok-4.7 is $4 / $12 for every token in the request.
+
+**Hook:** The estimate uses the public API price, not the fast-plan price.
+
 ## 2026-12-05 — A null offload share is no longer a fake zero
 
 **What's new:** The Pulse header shows the offloaded job count. When `offload_share` is null, the subtitle says the share needs paid-usage data. The saved-estimate tile stays an em dash and says there is no API price for these callers yet.
