@@ -1,6 +1,16 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-12-05 (America/New_York).
+Last reviewed: 2026-12-06 (America/New_York).
+
+## 2026-12-06 — Spend follows the model and the token type
+
+**What's new:** Claude Code usage is priced per model and per token type. The offload share covers callers whose spend is known. Callers without a usage snapshot, or without a price, are listed beside the share instead of blanking it. The Pulse subtitle says which callers that share is about.
+
+**How we got here:** The Anthropic pricing page was re-read on 2026-12-06. It has separate rates for input, output, cache hits, 5-minute cache writes, and 1-hour cache writes. A local count the same morning, 24 jsonl files and 486216720 tokens, put Opus 5.5 cache writes on the 1-hour counter (9090163) and Sonnet 5.5 and Haiku 5.5 writes on the 5-minute counter (206452 and 195039). No row was missing a model. No Haiku 5.5 prompt in that count crossed 100k tokens.
+
+**Interesting facts:** Opus 5.5 cache hits are $0.20 per million and 1-hour writes are $8. The flat $4/$20 rate remains the fallback when a snapshot has no dominant model. Opus 5.5 is the dominant model in that count (472396453 cache-read tokens).
+
+**Hook:** The share is of the work we can actually price.
 
 ## 2026-12-05 — Claude and Grok prices were re-read from the pricing pages
 

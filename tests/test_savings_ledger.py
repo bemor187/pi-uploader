@@ -123,6 +123,92 @@ class MathTests(unittest.TestCase):
         self.assertTrue(row["spend_known"])
         self.assertEqual(row["tokens_spent"], 100)
         self.assertEqual(known["totals"]["offload_share"], round(100 / 200, 6))
+        self.assertEqual(known["totals"]["offload_share_scope"], ["grok-bot"])
+        self.assertEqual(known["totals"]["offload_share_excluded"], [])
+
+    def test_usage_spend_is_each_token_type_times_its_model_rate(self):
+        table = prices()
+        opus = table["services"]["claude-code"]["models"]["claude-opus-5-5"]
+        self.assertEqual(opus["cache_read_per_million"], 0.2)
+        self.assertEqual(opus["cache_creation_5m_per_million"], 5)
+        self.assertEqual(opus["cache_creation_1h_per_million"], 8)
+        counts = {
+            "input": 1_000_000, "output": 1_000_000, "cache_read": 1_000_000,
+            "cache_creation": 2_000_000, "cache_creation_5m": 1_000_000,
+            "cache_creation_1h": 1_000_000,
+        }
+        usage = {
+            "record": "usage", "ts": 1_700_000_050, "service": "claude-code",
+            "tokens": 5_000_000,
+            "models": {"claude-opus-5-5": counts, "prompt": "secret"},
+            "days": {"2023-11-14": {"tokens": 5_000_000, "models": {"claude-opus-5-5": counts}}},
+            "source": "fixture",
+        }
+        stored = ledger.normalize_usage(usage)
+        self.assertNotIn("secret", json.dumps(stored))
+        self.assertNotIn("prompt", stored["models"])
+        view = ledger.summarize(
+            [job(tokens_in=0, tokens_out=0, chars_in=0, chars_out=0), usage],
+            table, now=1_700_000_100)
+        claude = view["by_service"][0]
+        self.assertEqual(claude["tokens_spent_by_type"], {
+            "input": 1_000_000, "output": 1_000_000,
+            "cache_read": 1_000_000, "cache_creation": 2_000_000,
+        })
+        self.assertEqual(claude["usd_spent"], 4 + 20 + 0.2 + 5 + 8)
+        self.assertEqual(claude["priced_model"], "claude-opus-5-5")
+
+    def test_saved_dollars_follow_the_dominant_model_then_the_flat_rate(self):
+        table = prices()
+        sonnet_heavy = {
+            "input": 10, "output": 10, "cache_read": 100, "cache_creation": 0,
+            "cache_creation_5m": 0, "cache_creation_1h": 0,
+        }
+        opus_light = {
+            "input": 1, "output": 0, "cache_read": 0, "cache_creation": 0,
+            "cache_creation_5m": 0, "cache_creation_1h": 0,
+        }
+        usage = {
+            "record": "usage", "ts": 1_700_000_050, "service": "claude-code",
+            "tokens": 121,
+            "models": {"claude-sonnet-5-5": sonnet_heavy, "claude-opus-5-5": opus_light},
+            "days": {"2023-11-14": {"tokens": 121}},
+            "source": "fixture",
+        }
+        priced = ledger.summarize(
+            [job(tokens_in=1_000_000, tokens_out=0, chars_in=0, chars_out=0), usage],
+            table, now=1_700_000_100)
+        claude = priced["by_service"][0]
+        self.assertEqual(claude["priced_model"], "claude-sonnet-5-5")
+        self.assertEqual(claude["usd_saved_est"], 2.0)
+        fallback = ledger.summarize(
+            [job(tokens_in=1_000_000, tokens_out=0, chars_in=0, chars_out=0)],
+            table, now=1_700_000_100)
+        self.assertEqual(fallback["by_service"][0]["priced_model"], "claude-opus-5-5")
+        self.assertEqual(fallback["by_service"][0]["usd_saved_est"], 4.0)
+
+    def test_share_keeps_known_callers_and_lists_the_rest(self):
+        table = prices()
+        usage = {
+            "record": "usage", "ts": 1_700_000_050, "service": "claude-code",
+            "tokens": 3_000,
+            "days": {"2023-11-14": {"tokens": 3_000}},
+            "source": "fixture",
+        }
+        rows = [
+            job(tokens_in=1_000, tokens_out=0, chars_in=0, chars_out=0),
+            job(caller="grok-build", tokens_in=100, tokens_out=0, chars_in=0, chars_out=0),
+            job(caller="other", tokens_in=50, tokens_out=0, chars_in=0, chars_out=0),
+            usage,
+        ]
+        view = ledger.summarize(rows, table, now=1_700_000_100)
+        self.assertEqual(view["totals"]["offload_share"], round(1_000 / 4_000, 6))
+        self.assertEqual(view["totals"]["offload_share_scope"], ["claude-code"])
+        self.assertEqual(view["totals"]["offload_share_excluded"], ["grok-build", "other"])
+        self.assertIsNone(view["totals"]["usd_saved_est"])
+        claude = next(row for row in view["by_service"] if row["service"] == "claude-code")
+        self.assertTrue(claude["spend_known"])
+        self.assertEqual(claude["tokens_spent"], 3_000)
 
     def test_windows_are_today_seven_days_and_all(self):
         now = 1_700_000_000
