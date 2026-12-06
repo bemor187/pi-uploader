@@ -3,3 +3,6 @@ __pycache__/
 venv/
 *-state.json
 overseer/vendor/
+# fleet private key. It lives only in ~bemor/.ssh on overseer.
+overseer_fleet
+overseer_fleet.pub

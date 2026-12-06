@@ -62,6 +62,26 @@ Last reviewed: 2026-12-05 (America/New_York).
 
 **Hook:** Free cloud models can answer a pinned task, and a rate limit cools them off instead of paging you.
 
+## 2026-12-05 — Fleet key is answering on four Pis
+
+**What's new:** Overseer is running the fleet-key build. `http://web/api/overseer/fleet` shows `last_ok` and `stale` for every host. brain, tiktok, clapper, web, and overseer were fresh (about 12 seconds old) with temperature included. insta is `stale=true`, `problem=timeout`, and its old metrics are not in the payload. The dashboard's `hub.js` and `hub.css` on web include the grey stale card.
+
+**How we got here:** Tailscale SSH was still accepting port 22, so the new key never reached `sshd`. `tailscale set --ssh=false` was run on brain, tiktok, clapper, and web. `sshd` was already active and was not restarted. From overseer, `ssh -i ~/.ssh/overseer_fleet -o BatchMode=yes -o ConnectTimeout=5 bemor@<tailscale-ip> true` returned success on those four. insta is on the tailnet as `active` through a relay, and a 20 second TCP connect to port 22 timed out from overseer, from brain, and from this PC. Its key is not installed, and Tailscale SSH on insta was not changed. `/opt/uploader/overseer/fleet.py` was replaced and only `overseer` was restarted. One ntfy went out: `DOWN: ssh:insta` with the timeout class. No lane restart and no backup rerun. Backup flags for brain, tiktok, clapper, and web were ok.
+
+**Interesting facts:** The web API returned HTTP 200 and 1607 bytes. insta's checked age was 8 seconds and `temp_c` was absent. `RunSSH` is false on brain, tiktok, clapper, and web. Overseer's own Tailscale SSH is still on. This PC's existing ed25519 key now opens those four Tailscale IPs directly.
+
+**Hook:** The fleet poll tells the truth again, and insta is the one Pi that still does not answer on port 22.
+
+## 2026-12-05 — Fleet checks can name a Tailscale SSH check
+
+**What's new:** Overseer's fleet poll can use a dedicated OpenSSH key (`~/.ssh/overseer_fleet`) at each Pi's Tailscale IP. A failed check is classed as `tailscale_ssh_check_mode`, `timeout`, `auth_denied`, `host_unreachable`, or `ssh_failed`. The check-mode alert text is fixed, so the one-time login URL is not stored. `/fleet` now has `last_ok` and `stale`. A stale host does not include the old disk, temperature, or memory numbers. The dashboard greys a stale card and shows how long ago the last good check was. This is not deployed, and Tailscale SSH was not turned off.
+
+**How we got here:** The poll was Tailscale SSH. From overseer, `ssh` to the Tailscale IPs of brain, tiktok, clapper, and web prints that Tailscale SSH requires an additional check. The old code kept the last probe, so `/fleet` could show days-old numbers with a new SSH error beside them. A key was created on overseer and its public key was installed on those four Pis. `sshd` was already active there and was not restarted. The same key, with `IdentitiesOnly=yes`, runs `true` over the LAN from overseer to those four. The Tailscale IP command still hits check mode. insta is active on the tailnet, and port 22 timed out from this MSI and from overseer, so that key is not on insta. `python -m unittest tests.test_fleet_ssh` passed (5 tests). No live ntfy was sent. Overseer was not restarted.
+
+**Interesting facts:** The LAN checks returned rc 0. The Tailscale IP checks were still in check mode when a 12 second outer timeout stopped them. insta's failure class was `timeout`, not check mode. The README hardware table already listed web and overseer as Pi 5 4GB.
+
+**Hook:** The fleet key opens the Pis on the LAN. The Tailscale IP still asks for a browser check.
+
 ## 2026-12-05 — Backup send retries a Taildrop 502
 
 **What's new:** `scripts/backup.sh` tries `tailscale file cp` three times, 15 seconds apart, before it exits 2. The local tarball is still written first. Nothing was deployed.

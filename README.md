@@ -143,8 +143,8 @@ and run `sudo systemctl restart overseer`. `garlic` is GarlicLLM on the PS4 (Ope
 - `http://overseer:8200/` shows the status page. `/health` returns JSON. `/digest?token=$TASK_TOKEN` gives a plain-English summary from the first healthy agent (`DIGEST_AGENT=<name>` pins one).
 - Every 60s it checks each agent (skipping one that is busy answering a task), brain, the three lanes, and the hosts in `SITES` (web by default). It sends an ntfy alert when one goes down (2 failed checks in a row) or comes back up, and for each newly failed upload.
 - Auto-retry happens **once per job**, and only when brain says `lane unreachable:`. That means the lane never got the video, so it can't have been posted. Any other failure is alert-only.
-- **Fleet over SSH** (`overseer/fleet.py`). overseer runs as `bemor` and logs into every Pi with Tailscale SSH (no keys; it relies on the tailnet SSH policy allowing it, and on passwordless sudo).
-  Every 5 min it checks `ssh:<host>` (is the Pi alive at all, as opposed to just its service) and `os:<host>` (disk, memory, temperature, under-voltage/throttling, failed or inactive role units).
+- **Fleet over SSH** (`overseer/fleet.py`). overseer runs as `bemor` and logs into every other Pi with a dedicated OpenSSH key, by Tailscale IP, not with Tailscale SSH. A tailnet rule left in "check" mode used to make the poll wait for a browser and then keep serving old disk and temperature numbers. The key is `~/.ssh/overseer_fleet` (no passphrase). Install or repair it with `scripts/setup-fleet-ssh.sh` on overseer. That script does not turn Tailscale SSH off.
+  Every 5 min it checks `ssh:<host>` and `os:<host>` (disk, memory, temperature, under-voltage/throttling, failed or inactive role units). `GET /fleet` includes `last_ok` (epoch of the last successful check) and `stale` (true when that success is older than two poll intervals, or has never happened). A stale host does not include the old disk, temperature, or memory figures. SSH failures are classed as `tailscale_ssh_check_mode`, `timeout`, `auth_denied`, `host_unreachable`, or `ssh_failed`, and ntfy fires once when that class changes. Check-mode text often contains a one-time URL; that URL is not stored or alerted.
   Every 6 h it calls each lane's `/check` as `login:<lane>`: TikTok/Instagram logged in, and clapper's Pixel attached with Clapper installed. It reads `LANE_TOKEN` from brain.
   Each of these alerts like the other checks. `AUTO_RESTART=1` lets it restart a role's units when that role's health is down but its Pi still answers SSH. This is off by default because a restart mid-post can leave a half-made post.
 - `AUTO_REPAIR=1` (also off by default) is the narrower switch. It restarts a unit only when systemd says it is `inactive` or `failed` and the lane is not busy, at most 3 times an hour. It reruns a backup whose newest copy is older than 36 hours, and past 90% disk it vacuums the journal, runs `apt-get clean`, and deletes debug screenshots older than 14 days. It does not reboot a Pi, edit `/etc/uploader.env`, or delete profiles, the queue, or files you put on web.
@@ -207,6 +207,16 @@ To share games publicly, enable HTTPS + Funnel for `web` in the Tailscale admin 
 The address becomes `https://web.<tailnet>.ts.net/`, and the static site is then public, files included (the dashboard APIs stay tailnet-only).
 
 ## 5. Hardening (Phase 4)
+
+web and overseer are Pi 5 4GB (see the table at the top). tiktok, insta, and clapper are Pi 4 4GB. The spare is a Pi 4.
+
+Fleet SSH from overseer uses `~/.ssh/overseer_fleet` and OpenSSH on port 22. Re-run `~/pi-uploader/scripts/setup-fleet-ssh.sh` as `bemor` on overseer if a Pi is rebuilt. Leave Tailscale SSH enabled until this works for brain, tiktok, insta, clapper, and web:
+
+```bash
+ssh -i ~/.ssh/overseer_fleet -o BatchMode=yes -o ConnectTimeout=5 bemor@<tailscale-ip> true
+```
+
+If that command says Tailscale SSH requires an additional check, the Tailscale IP is still intercepted and sshd is not seeing the key. Do not run `tailscale set --ssh=false` until the command succeeds.
 
 Once Tailscale SSH works from your phone, run `sudo ~/pi-uploader/scripts/harden-ssh.sh --tailscale` on each Pi.
 It turns off password SSH and closes port 22 on the LAN, so the only way in is Tailscale SSH under your tailnet login.

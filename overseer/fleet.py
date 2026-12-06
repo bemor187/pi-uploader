@@ -1,8 +1,9 @@
 """fleet: SSH-based OS checks, lane login checks and allowlisted actions for overseer.
 
-overseer runs as the Pi user and reaches every other Pi over Tailscale SSH (no keys to copy;
-the tailnet policy decides who may log in). Nothing here runs arbitrary commands: each action
-is a fixed command for a host listed in FLEET.
+overseer runs as the Pi user and reaches every other Pi with a dedicated OpenSSH key
+(~/.ssh/overseer_fleet) at that Pi's Tailscale IP. It does not use Tailscale SSH, so a
+tailnet rule stuck in "check" mode cannot stall the poll. Nothing here runs arbitrary
+commands: each action is a fixed command for a host listed in FLEET.
 
 Checks (results land in overseer's STATE, so they show on / and /health and alert via ntfy):
   ssh:<host>    host answers SSH at all (distinguishes "Pi dead/unplugged" from "service down")
@@ -42,8 +43,30 @@ TEMP_WARN = float(os.environ.get("TEMP_WARN_C", "80"))
 AUTO_RESTART = os.environ.get("AUTO_RESTART", "0") == "1"
 AUTO_REPAIR = os.environ.get("AUTO_REPAIR", "0") == "1"
 RESTART_COOLDOWN = float(os.environ.get("RESTART_COOLDOWN", "3600"))
-SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-            "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=10"]
+# Tailscale IPs. Override with FLEET_ADDR=brain=100.x.x.x,tiktok=...
+DEFAULT_ADDR = {
+    "brain": "100.92.46.64",
+    "tiktok": "100.86.13.119",
+    "insta": "100.112.114.65",
+    "clapper": "100.112.133.95",
+    "web": "100.124.240.34",
+    "overseer": "100.102.218.55",
+}
+FLEET_KEY = os.environ.get("FLEET_SSH_KEY", os.path.expanduser("~/.ssh/overseer_fleet"))
+# A check older than two poll intervals is stale. Cached numbers must not look current.
+STALE_POLLS = 2
+
+
+def parse_addr(spec: str) -> dict:
+    out = dict(DEFAULT_ADDR)
+    for item in filter(None, (s.strip() for s in spec.split(","))):
+        name, _, addr = item.partition("=")
+        if name.strip() and addr.strip():
+            out[name.strip()] = addr.strip()
+    return out
+
+
+FLEET_ADDR = parse_addr(os.environ.get("FLEET_ADDR", ""))
 
 
 def parse_fleet(spec: str) -> dict:
@@ -93,7 +116,8 @@ _alert: Optional[Callable[..., Awaitable[None]]] = None
 _event: Optional[Callable[[str, str, str], None]] = None
 _state: dict = {}
 _lanes: dict = {}
-SNAP: dict = {}           # host -> latest probe dict (+ problems, checked)
+SNAP: dict = {}           # host -> latest probe dict (+ problems, checked, last_ok)
+_ssh_problem: dict = {}   # host -> last failure class, so a repeat poll does not re-alert
 _last_restart: dict = {}  # target -> ts
 _restart_times: dict = {}  # "host:unit" -> [timestamps]
 _restart_cap_alert: dict = {}
@@ -108,9 +132,50 @@ def init(record: Record, alert, event, state: dict, lanes: dict):
 
 
 # ---------------------------------------------------------------- ssh
+def classify_ssh_failure(text: str) -> str:
+    """Map an SSH failure onto one class. URLs in the text are not kept."""
+    low = (text or "").lower()
+    if "requires an additional check" in low:
+        return "tailscale_ssh_check_mode"
+    if ("permission denied" in low or "authentication failed" in low
+            or "too many authentication failures" in low):
+        return "auth_denied"
+    if "timed out" in low or "timeout" in low:
+        return "timeout"
+    if ("no route to host" in low or "network is unreachable" in low
+            or "connection refused" in low or "could not resolve" in low
+            or "name or service not known" in low or "connection reset" in low
+            or "host is unreachable" in low):
+        return "host_unreachable"
+    return "ssh_failed"
+
+
+def ssh_failure_detail(code: str, text: str) -> str:
+    """Detail safe to store and alert. Check-mode text often carries a one-time URL."""
+    if code == "tailscale_ssh_check_mode":
+        return "tailscale_ssh_check_mode: Tailscale SSH requires an additional check"
+    line = ""
+    for raw in reversed((text or "").splitlines()):
+        if raw.strip():
+            line = raw.strip()
+            break
+    line = re.sub(r"https?://\S+", "[url removed]", line)
+    return f"{code}: {line[:180]}" if line else code
+
+
+def ssh_argv(host: str, cmd: str) -> list:
+    """OpenSSH to the host's Tailscale IP with the fleet key and no other identity."""
+    return [
+        "ssh", "-i", FLEET_KEY, "-o", "IdentitiesOnly=yes",
+        "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+        "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=10",
+        f"{PI_USER}@{FLEET_ADDR.get(host, host)}", cmd,
+    ]
+
+
 async def run(host: str, cmd: str, stdin: Optional[str] = None, timeout: float = 60) -> tuple:
     """Run a shell command on host (locally if host is this machine). Returns (rc, output)."""
-    argv = ["bash", "-c", cmd] if host == SELF else ["ssh", *SSH_OPTS, f"{PI_USER}@{host}", cmd]
+    argv = ["bash", "-c", cmd] if host == SELF else ssh_argv(host, cmd)
     p = await asyncio.create_subprocess_exec(
         *argv, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -126,7 +191,9 @@ async def run(host: str, cmd: str, stdin: Optional[str] = None, timeout: float =
 async def probe(host: str) -> dict:
     rc, out = await run(host, "python3 - " + " ".join(FLEET.get(host, [])), stdin=PROBE, timeout=40)
     if rc != 0:
-        raise RuntimeError((out.strip().splitlines() or [f"exit {rc}"])[-1][:200])
+        # Keep the tail of the output. The check-mode sentence is what we classify on.
+        # ssh_failure_detail drops any URL before this is stored.
+        raise RuntimeError((out or "").strip()[-800:] or f"exit {rc}")
     return json.loads(out.strip().splitlines()[-1])
 
 
@@ -154,12 +221,40 @@ def problems(d: dict) -> list:
     return p
 
 
+def _remember_failure(host: str, code: str):
+    """Drop cached metrics. Keep last_ok so the age of the last good check is still known."""
+    prev = SNAP.get(host) or {}
+    SNAP[host] = {
+        "last_ok": prev.get("last_ok"),
+        "problem": code,
+        "checked": time.time(),
+    }
+
+
+async def _note_ssh_failure(host: str, text: str):
+    code = classify_ssh_failure(text)
+    detail = ssh_failure_detail(code, text)
+    prev = _ssh_problem.get(host)
+    was_down = _state.get(f"ssh:{host}", {}).get("ok") is False
+    _ssh_problem[host] = code
+    _remember_failure(host, code)
+    log.warning("fleet ssh %s %s", host, code)
+    if _record:
+        await _record(f"ssh:{host}", False, detail, down_after=1)
+    # record() alerts on the up->down edge. A change while already down needs its own alert.
+    if prev != code and was_down and _alert:
+        await _alert(f"ssh:{host} {code}", detail, "high", "warning")
+
+
 async def check_host(host: str):
     try:
         d = await probe(host)
     except Exception as e:
-        await _record(f"ssh:{host}", False, f"ssh: {e}")
+        await _note_ssh_failure(host, str(e))
         return
+    _ssh_problem[host] = None
+    now = time.time()
+    d.update(last_ok=now, problem=None, checked=now)
     await _record(f"ssh:{host}", True, f"ok (up {d.get('uptime_h')}h)")
     probs = problems(d)
     old = SNAP.get(host, {}).get("problems")
@@ -167,7 +262,7 @@ async def check_host(host: str):
     if old and new and _state.get(f"os:{host}", {}).get("ok") is False:
         # already DOWN, so record() won't alert again: say what got worse
         await _alert(f"WORSE: os:{host}", f"{host} new problem: {'; '.join(new)}", "high", "warning")
-    d.update(problems=probs, checked=time.time())
+    d.update(problems=probs)
     SNAP[host] = d
     summary = f"ok (disk {d.get('disk_pct')}%, mem {d.get('mem_pct')}%, {d.get('temp_c')}C, load {d.get('load1')})"
     await _record(f"os:{host}", not probs, "; ".join(probs) or summary, down_after=1)
@@ -377,5 +472,26 @@ async def do_action(host: str, action: str, lines: int = 200, who: str = "api") 
     return {"host": host, "action": action, "ok": rc == 0, "rc": rc, "output": out[-20000:]}
 
 
+def host_view(host: str, now: Optional[float] = None) -> dict:
+    """One host for /fleet. Stale views omit cached disk/temp/mem so they cannot look current."""
+    now = time.time() if now is None else now
+    snap = SNAP.get(host) or {}
+    last_ok = snap.get("last_ok")
+    limit = STALE_POLLS * FLEET_INTERVAL
+    stale = last_ok is None or (now - last_ok) > limit
+    base = {
+        "ssh": _state.get(f"ssh:{host}", {}).get("detail"),
+        "last_ok": last_ok,
+        "stale": stale,
+        "checked": snap.get("checked"),
+        "problem": snap.get("problem"),
+    }
+    if stale:
+        return base
+    fresh = {k: v for k, v in snap.items() if k not in ("problem",)}
+    fresh.update(base)
+    return fresh
+
+
 def snapshot() -> dict:
-    return {h: {"ssh": _state.get(f"ssh:{h}", {}).get("detail"), **SNAP.get(h, {})} for h in FLEET}
+    return {h: host_view(h) for h in FLEET}
