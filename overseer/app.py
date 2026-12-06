@@ -13,6 +13,8 @@ GET  /digest    plain-English cluster summary (first healthy agent; DIGEST_AGENT
 GET  /health    overseer ok + latest monitor snapshot (no auth)
 GET  /fleet     per-Pi OS snapshot over SSH (disk, mem, temp, power, units)   [see fleet.py]
 POST /fleet/{host}/{action}   allowlisted: status logs check restart update reboot
+POST /ledger   append one savings record, or {"records":[...]}. Prompt text is dropped.
+GET  /savings  aggregated savings for the Pulse page. Numbers only, no prompt text.
 GET  /          phone-friendly status page (no auth, read-only)
 
 Monitor (every MONITOR_INTERVAL s): every agent's Ollama, brain, each lane, and the other
@@ -26,7 +28,7 @@ Fleet (fleet.py, every FLEET_INTERVAL s): SSH into every Pi for OS checks (ssh:<
 and every LOGIN_CHECK_H hours call each lane's /check (login:<lane>). AUTO_RESTART=1 restarts a
 role whose health is down while its Pi still answers SSH (off by default).
 
-Auth for /task, /tasks, /digest, /fleet: "Authorization: Bearer $TASK_TOKEN" or ?token=$TASK_TOKEN.
+Auth for /task, /tasks, /digest, /fleet, /ledger, /savings: "Authorization: Bearer $TASK_TOKEN" or ?token=$TASK_TOKEN.
 """
 import asyncio
 import html
@@ -40,11 +42,11 @@ from pathlib import Path
 from typing import Optional
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from overseer import fleet, repair, routing
+from overseer import fleet, ledger, repair, routing
 
 log = logging.getLogger("overseer")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -395,6 +397,7 @@ class Task(BaseModel):
     agent: Optional[str] = None   # pin to one agent
     model: Optional[str] = None   # only honoured together with agent
     wait: bool = True             # False: skip busy agents (409 if all tried were busy)
+    kind: str = ""                # summarize, boilerplate, ... stored on the ledger only
 
 
 def auth(authorization: str = Header(default=""), token: str = ""):
@@ -431,8 +434,23 @@ def healthy_agents() -> list:
     return routing.select_agents(AGENTS, STATE)
 
 
+def _note_task(request, *, lane, model, outcome, chars_in, chars_out, secs, kind):
+    """One ledger row for a direct /task. Delegate sends X-Ledger: skip and forwards its own row."""
+    if request is not None and request.headers.get("x-ledger", "").strip().lower() == "skip":
+        return
+    caller = request.headers.get("x-caller", "") if request is not None else ""
+    try:
+        ledger.append(ledger.ledger_path(), {
+            "caller": caller, "lane": lane or "other", "model": model or "",
+            "kind": kind or "", "chars_in": chars_in, "chars_out": chars_out,
+            "outcome": outcome, "secs": secs,
+        })
+    except Exception as exc:
+        log.info("ledger write failed: %s", type(exc).__name__)
+
+
 @app.post("/task", dependencies=[Depends(auth)])
-async def task(t: Task):
+async def task(t: Task, request: Request = None):
     if t.agent:
         order = [a for a in AGENTS if a["name"] == t.agent]
         if not order:
@@ -463,13 +481,24 @@ async def task(t: Task):
             continue
         ms = int((time.monotonic() - start) * 1000)
         await asyncio.to_thread(_save_task, t.prompt, a["name"], model, "done", out, ms, tried)
+        _note_task(request, lane=a["name"], model=model, outcome="pass",
+                   chars_in=len(t.prompt) + len(t.system or ""), chars_out=len(out or ""),
+                   secs=ms / 1000, kind=t.kind)
         return {"agent": a["name"], "model": model, "response": out, "ms": ms, "tried": tried}
     status = routing.task_exhaustion(tried)
+    spent = time.monotonic() - start
+    chars_in = len(t.prompt) + len(t.system or "")
     if status == 409:
+        _note_task(request, lane="other", model="", outcome="busy",
+                   chars_in=chars_in, chars_out=0, secs=spent, kind=t.kind)
         raise HTTPException(409, {"error": "busy", "tried": tried})
     if status == 429:
+        _note_task(request, lane="other", model="", outcome="fail",
+                   chars_in=chars_in, chars_out=0, secs=spent, kind=t.kind)
         raise HTTPException(429, {"error": "cooling", "tried": tried})
     await asyncio.to_thread(_save_task, t.prompt, None, None, "failed", "", 0, tried)
+    _note_task(request, lane="other", model="", outcome="fail",
+               chars_in=chars_in, chars_out=0, secs=spent, kind=t.kind)
     raise HTTPException(503, {"error": "no agent could answer", "tried": tried})
 
 
@@ -510,6 +539,34 @@ async def fleet_action(host: str, action: str, lines: int = 200):
 async def repairs(limit: int = 20):
     """Repair attempts. Details are redacted before they are stored."""
     return await asyncio.to_thread(repair.recent, min(limit, 100))
+
+
+@app.post("/ledger", dependencies=[Depends(auth)])
+async def ledger_post(body: dict = Body(...)):
+    """Append job or usage rows. Unknown keys, including any prompt, are not stored."""
+    rows = body.get("records") if isinstance(body.get("records"), list) else [body]
+    stored = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise HTTPException(400, "record must be an object")
+        try:
+            stored.append(await asyncio.to_thread(ledger.append, ledger.ledger_path(), row))
+        except ValueError:
+            raise HTTPException(400, "record must be an object")
+    if not stored:
+        raise HTTPException(400, "record required")
+    return {"stored": stored}
+
+
+@app.get("/savings", dependencies=[Depends(auth)])
+async def savings():
+    """Aggregated numbers for Pulse. No prompt text."""
+    records = await asyncio.to_thread(ledger.load, ledger.ledger_path())
+    try:
+        prices = ledger.load_prices()
+    except (OSError, json.JSONDecodeError):
+        prices = {"services": {}}
+    return ledger.summarize(records, prices, time.time())
 
 
 @app.get("/backups")

@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-05 (America/New_York).
 
+## 2026-12-05 — Pulse is on the web Pi, and the savings numbers are still pending
+
+**What's new:** `http://web/pulse/` is the live vitals page. Fleet heartbeat, per-Pi temps, and the upload tiles are real. The savings tiles still say the feed is pending, because overseer has no `GET /savings` yet.
+
+**How we got here:** PR #14 merged as `cd36807`. On the web Pi, `sudo ~/pi-uploader/scripts/update.sh` fast-forwarded `3a38af2..cd36807`, copied the hub, and reloaded nginx. The same script was not run on overseer.
+
+**Interesting facts:** The page returned HTTP 200 and 38523 bytes. Headless Chrome showed 6/6 Pis healthy and the hottest Pi at 70.0° (web). Fleet JSON had `stale=false` on brain, tiktok, insta, clapper, web, and overseer. The savings request returned HTTP 404 `{"detail":"Not Found"}`, and that was the only console error. `check.sh` still reports overseer up but down for `agent:groq` and `login:insta`.
+
+**Hook:** The vitals page is live. The dollar figure turns on when the ledger does.
+
 ## 2026-12-05 — Pulse is in the repo, and it is not on the web Pi
 
 **What's new:** The hub has a Pulse page for fleet heartbeat, per-Pi vitals, upload charts, and delegation savings. The savings panel stays on "savings feed pending" until overseer answers `GET /savings`. Nothing was deployed.
