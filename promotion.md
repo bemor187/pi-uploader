@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-06 (America/New_York).
 
+## 2026-12-06 — Cloudflare and NVIDIA join the pinned OpenAI agents
+
+**What's new:** Overseer can pin Cloudflare Workers AI and NVIDIA on the same OpenAI client as Groq, Gemini, and OpenRouter. The default models are `@cf/meta/llama-3.3-70b-instruct-fp8-fast` and `nvidia/nemotron-3.5-super-vl-120b-a12b`. Nothing is deployed yet.
+
+**How we got here:** A live Cloudflare `GET .../v1/models` returned HTTP 405. `GET .../models/search?task=Text%20Generation&per_page=100` returned HTTP 200 and 25 rows, each a UUID plus an `@cf/` name. The health probe now uses that search URL and keeps the `@cf/` name. NVIDIA `GET /v1/models` returned HTTP 200 and 32 ids, so it needs no special path. Chat probes: the Cloudflare model returned HTTP 200 `ok`. The NVIDIA model returned HTTP 200 `ok` when `max_tokens` was 64, and empty content when `max_tokens` was 32 because the reply was in `reasoning_content`. `google/gemma-3-12b-it` returned HTTP 404 on this key.
+
+**Interesting facts:** The search list also included `@cf/meta/llama-guard-3-8b` and `@cf/mistral/mistral-7b-instruct-v0.2-lora`, which were not pinned. `@cf/openai/gpt-oss-120b` was on the list and was not pinned. The NVIDIA 120B model is the only live id in the 70B–120B band. Tests use the placeholder account id `ACCOUNT`. Python 3.14 `python -m unittest discover -s tests -v` ran 61 tests, OK, in 0.516s.
+
+**Hook:** Cloudflare's model list is a search page, not `/v1/models`.
+
 ## 2026-12-06 — Spend follows the model and the token type
 
 **What's new:** Claude Code usage is priced per model and per token type. The offload share covers callers whose spend is known. Callers without a usage snapshot, or without a price, are listed beside the share instead of blanking it. The Pulse subtitle says which callers that share is about.
