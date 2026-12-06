@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-05 (America/New_York).
 
+## 2026-12-05 — Free agents are live, and the smoke test did not pay DeepSeek
+
+**What's new:** Overseer is running the pinned Groq, Gemini, and OpenRouter agents. A real delegate smoke put mac, the PS4, the MSI, and Gemini to work. DeepSeek answered HTTP 402, so the paid lane did not serve a job.
+
+**How we got here:** PR #12 merged as `ff51a42`. The new `overseer/app.py` and `overseer/routing.py` were copied to `/opt/uploader` and overseer was restarted. `update.sh` was not run, so the fleet SSH files already on the Pi stayed put. `/etc/uploader.env` was copied to `/etc/uploader.env.bak-20261205-2039` before the three agent entries were appended. `/health` came back ok with agents garlic, msi, local, groq, gemini, openrouter.
+
+**Interesting facts:** Single jobs: mac 23.8s (`google/gemma-4-e4b`), ps4 0.7s, msi 45.1s, free/gemini 6.6s, deepseek failed in 0.9s with HTTP 402. The 6-job batch all returned ok, wall 22.3s against 41.9s one-by-one (1.88x). `delegate_stats` on that fresh log: served free 100% (10) vs paid 0% (0). The $0.000002 DeepSeek line is the character estimate of the failed 402, not a completed charge. Free-lane concurrency peaked at 3. Groq returned "no model known" on all 10 tries. The task token was not in the log.
+
+**Hook:** Ten delegated jobs came back, and the paid lane never got past "payment required."
+
 ## 2026-12-05 — Free cloud agents stay pinned, and a 429 is a cooldown
 
 **What's new:** Overseer can call Groq, Gemini, and OpenRouter with a per-agent API key named in the agent entry (`key=GROQ_API_KEY`, never the secret). A pinned `/task` that gets HTTP 429 cools that agent down instead of saving a failed task. An unpinned `/task` still stays on the local agents. Nothing is deployed, and `/etc/uploader.env` was not edited.
