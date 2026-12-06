@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-05 (America/New_York).
 
+## 2026-12-05 — Lane scores are on the pulse page
+
+**What's new:** `http://web/pulse/` shows the five AI lanes, each on trial because no job has been scored yet. The savings tiles are no longer waiting on a missing feed. The totals are still zero.
+
+**How we got here:** PR #16 merged as `54423d5`. The new ledger file was copied onto overseer by itself, then overseer was restarted. `update.sh` ran only on the web Pi. The delegate installed for Claude Code is version 2.3.0.
+
+**Interesting facts:** Live `ledger.py` is 20067 bytes. `fleet.py` is still 20964 bytes from Dec 5 18:46. Savings returned HTTP 200 and 2799 bytes, with five `trial` lanes and a null score on each. The pulse file on web is 43880 bytes and matches the source hash. Headless Chrome reported five trial cards, savings HTTP 200, and no console errors. `check.sh` from web at 21:44:37 reported all six roles OK.
+
+**Hook:** The lane scoreboard is live, and every lane is still on trial.
+
 ## 2026-12-05 — The savings feed answers, and the lane scores are still in review
 
 **What's new:** Overseer now answers `GET /savings`. The live totals are all zero, and `offload_share` is null, because no delegated job has been posted yet. The Pulse page on the web Pi is still the older one. A follow-up branch adds the "AI lanes · perform or die" section and a `lanes` score on that feed. Neither is deployed.
