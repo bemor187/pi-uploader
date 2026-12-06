@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-05 (America/New_York).
 
+## 2026-12-05 — Free cloud agents stay pinned, and a 429 is a cooldown
+
+**What's new:** Overseer can call Groq, Gemini, and OpenRouter with a per-agent API key named in the agent entry (`key=GROQ_API_KEY`, never the secret). A pinned `/task` that gets HTTP 429 cools that agent down instead of saving a failed task. An unpinned `/task` still stays on the local agents. Nothing is deployed, and `/etc/uploader.env` was not edited.
+
+**How we got here:** The delegate needs a free lane before DeepSeek, and the OpenAI agent kind sent no Authorization header. Gemini's working base is `.../v1beta/openai` with no extra `/v1`. From overseer on 2026-12-05, `gemini-flash-latest` chat returned HTTP 200, `google/gemma-4-26b-a4b-it:free` was accepted and returned HTTP 429, and Groq `/models` returned Cloudflare HTTP 403, so the groq entry has no model id. A generic HTTP 403 is still a real failure.
+
+**Interesting facts:** `python -m unittest tests.test_overseer_agents -v` ran 15 tests, OK, in 0.198s. The agent-lock patch was already on `origin/main` (`agent_lock` and HTTP 409), so it was not applied again.
+
+**Hook:** Free cloud models can answer a pinned task, and a rate limit cools them off instead of paging you.
+
 ## 2026-12-05 — Backup send retries a Taildrop 502
 
 **What's new:** `scripts/backup.sh` tries `tailscale file cp` three times, 15 seconds apart, before it exits 2. The local tarball is still written first. Nothing was deployed.

@@ -3,8 +3,11 @@
 POST /task      {"prompt": "...", "system"?: "...", "agent"?: "msi", "model"?: "...", "wait"?: true}
                 Each agent serves ONE request at a time (per-agent lock; the PS4 chokes on two).
                 wait=false: skip a busy agent instead of queueing; HTTP 409 if every agent tried was busy.
-                Agents are Ollama or OpenAI-compatible servers (AGENTS=name=ollama:URL|model or name=openai:URL|model).
-                Routed through AGENTS in order (MSI -> MacBook -> local); first that answers wins.
+                HTTP 429: the agent hit a provider quota. It is cooled down, not saved as a failed task.
+                Agents are Ollama or OpenAI-compatible (AGENTS=name=kind:URL|model|key=ENV_NAME).
+                key= is an environment-variable name, never the secret. Agents with a key are
+                pinned-only (agent=name). Unpinned /task stays on local agents.
+                Routed through AGENTS in order; first that answers wins.
 GET  /tasks     recent tasks
 GET  /digest    plain-English cluster summary (first healthy agent; DIGEST_AGENT pins one)
 GET  /health    overseer ok + latest monitor snapshot (no auth)
@@ -41,7 +44,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from overseer import fleet, repair
+from overseer import fleet, repair, routing
 
 log = logging.getLogger("overseer")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -80,22 +83,8 @@ BACKUP_MAX_AGE = float(os.environ.get("BACKUP_MAX_AGE_H", "36")) * 3600
 
 
 def parse_agents(spec: str) -> list:
-    """name=kind:URL[|model],...  (order = routing priority)
-    kind is ollama (Ollama API) or openai (OpenAI-compatible: llama.cpp, LM Studio, vLLM...)."""
-    agents = []
-    for item in filter(None, (s.strip() for s in spec.split(","))):
-        name, _, rest = item.partition("=")
-        kind, _, target = rest.partition(":")
-        url, _, model = target.partition("|")
-        if not name or kind not in ("ollama", "openai") or not url:
-            log.warning("ignoring bad AGENTS entry %r", item)
-            continue
-        url = url.strip().rstrip("/")
-        if kind == "openai":
-            url = url.removesuffix("/v1")   # accept http://host:port or http://host:port/v1
-        agents.append({"name": name.strip(), "kind": kind, "url": url,
-                       "model": model.strip() or None})
-    return agents
+    """name=kind:URL[|model][|key=ENV_NAME],...  See overseer.routing.parse_agents."""
+    return routing.parse_agents(spec)
 
 
 AGENTS = parse_agents(os.environ.get("AGENTS", DEFAULT_AGENTS))
@@ -107,6 +96,10 @@ AGENT_LOCKS: dict = {}
 
 class AgentBusy(Exception):
     pass
+
+
+class AgentCooling(Exception):
+    """Provider returned 429 or a quota error. Not a failed task."""
 
 
 def agent_lock(name: str) -> asyncio.Lock:
@@ -174,16 +167,17 @@ async def alert(title: str, msg: str, priority: str = "default", tags: str = "")
 
 # ---------------------------------------------------------------- monitor
 async def probe(c: httpx.AsyncClient, url: str, headers: Optional[dict] = None):
+    """Returns (ok, detail, json, status). Detail never includes the response body."""
     try:
         r = await c.get(url, headers=headers or {})
         if r.status_code != 200:
-            return False, f"HTTP {r.status_code}", None
+            return False, f"HTTP {r.status_code}", None, r.status_code
         try:
-            return True, "ok", r.json()
+            return True, "ok", r.json(), r.status_code
         except ValueError:
-            return True, "ok", None
+            return True, "ok", None, r.status_code
     except Exception as e:
-        return False, f"unreachable: {type(e).__name__}", None
+        return False, f"unreachable: {type(e).__name__}", None, 0
 
 
 async def record(name: str, ok: bool, detail: str, extra: Optional[dict] = None,
@@ -283,25 +277,38 @@ async def monitor_once():
         async def agent(a):
             if agent_lock(a["name"]).locked():
                 return  # busy answering a task: it's up, and a probe would be a 2nd request
+            if routing.cooling_left(a["name"]) > 0:
+                await record(f"agent:{a['name']}", True, "cooled")
+                return
+            try:
+                headers = routing.auth_headers(a)
+            except RuntimeError as e:
+                await record(f"agent:{a['name']}", False, str(e)[:200])
+                return
             if a["kind"] == "openai":
-                ok, detail, js = await probe(c, f"{a['url']}/v1/models")
-                models = [m.get("id") for m in (js or {}).get("data", [])] if ok else None
+                _, models_url = routing.openai_endpoints(a["url"])
+                ok, detail, js, status = await probe(c, models_url, headers)
+                models = routing.list_model_ids(js) if ok else None
             else:
-                ok, detail, js = await probe(c, f"{a['url']}/api/tags")
+                ok, detail, js, status = await probe(c, f"{a['url']}/api/tags", headers)
                 models = [m.get("name") for m in (js or {}).get("models", [])] if ok else None
+            if status == 429 or routing.is_quota(status, ""):
+                routing.cool_agent(a["name"])
+                await record(f"agent:{a['name']}", True, "cooled")
+                return
             if ok and a["model"] and models is not None and a["model"] not in models:
                 detail = f"ok, but model {a['model']} not pulled"
             await record(f"agent:{a['name']}", ok, detail,
                          {"models": models} if models is not None else None)
 
         async def lane(name, base):
-            ok, detail, js = await probe(c, f"{base.rstrip('/')}/health")
+            ok, detail, js, _status = await probe(c, f"{base.rstrip('/')}/health")
             if ok and isinstance(js, dict) and js.get("busy"):
                 detail = "ok (busy)"
             await record(f"lane:{name}", ok, detail)
 
         async def brain():
-            ok, detail, _ = await probe(c, f"{BRAIN_URL}/health")
+            ok, detail, _, _status = await probe(c, f"{BRAIN_URL}/health")
             await record("brain", ok, detail)
 
         async def site(name, url):
@@ -344,25 +351,41 @@ def pick_model(a: dict, requested: Optional[str]) -> Optional[str]:
 
 async def ask(a: dict, model: str, prompt: str, system: str = "", timeout: float = TASK_TIMEOUT,
               wait: bool = True):
+    if routing.cooling_left(a["name"]) > 0:
+        raise AgentCooling(a["name"])
     lock = agent_lock(a["name"])
     if not wait and lock.locked():
         raise AgentBusy(a["name"])
     async with lock:
+        if routing.cooling_left(a["name"]) > 0:
+            raise AgentCooling(a["name"])
         return await _ask(a, model, prompt, system, timeout)
 
 
 async def _ask(a: dict, model: str, prompt: str, system: str, timeout: float):
+    if routing.cooling_left(a["name"]) > 0:
+        raise AgentCooling(a["name"])
     msgs = ([{"role": "system", "content": system}] if system else []) + \
            [{"role": "user", "content": prompt}]
     async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5)) as c:
         if a["kind"] == "openai":
-            r = await c.post(f"{a['url']}/v1/chat/completions",
+            chat_url, _models = routing.openai_endpoints(a["url"])
+            headers = routing.auth_headers(a)
+            r = await c.post(chat_url, headers=headers,
                              json={"model": model, "messages": msgs, "stream": False})
-            r.raise_for_status()
+            if routing.is_quota(r.status_code, r.text[:800]):
+                routing.cool_agent(a["name"])
+                raise AgentCooling(a["name"])
+            if r.status_code >= 400:
+                raise RuntimeError(f"HTTP {r.status_code}")
             return r.json()["choices"][0]["message"]["content"]
         r = await c.post(f"{a['url']}/api/chat",
                          json={"model": model, "messages": msgs, "stream": False})
-        r.raise_for_status()
+        if routing.is_quota(r.status_code, r.text[:800]):
+            routing.cool_agent(a["name"])
+            raise AgentCooling(a["name"])
+        if r.status_code >= 400:
+            raise RuntimeError(f"HTTP {r.status_code}")
         return r.json()["message"]["content"]
 
 
@@ -400,9 +423,12 @@ app = FastAPI(title="overseer", lifespan=lifespan)
 
 
 def healthy_agents() -> list:
-    """Agents in priority order, skipping ones the monitor knows are down; the last (local) always stays."""
-    return [a for i, a in enumerate(AGENTS)
-            if i == len(AGENTS) - 1 or STATE.get(f"agent:{a['name']}", {}).get("ok") is not False]
+    """Local agents in priority order. Keyed cloud agents are pinned-only.
+
+    The last agent without an API key stays even if the monitor marked it down,
+    so appending groq/gemini/openrouter cannot make a free tier the fallback.
+    """
+    return routing.select_agents(AGENTS, STATE)
 
 
 @app.post("/task", dependencies=[Depends(auth)])
@@ -419,17 +445,30 @@ async def task(t: Task):
         if not model:
             tried.append(f"{a['name']}: no model known")
             continue
+        blocked = routing.reject_model(a, model)
+        if blocked:
+            tried.append(f"{a['name']}: {blocked}")
+            continue
         try:
             out = await ask(a, model, t.prompt, t.system, wait=t.wait)
+        except AgentBusy:
+            tried.append(f"{a['name']}: AgentBusy")
+            continue
+        except AgentCooling:
+            tried.append(f"{a['name']}: AgentCooling")
+            continue
         except Exception as e:
             tried.append(f"{a['name']}: {type(e).__name__}")
-            log.info("task via %s failed: %s", a["name"], e)
+            log.info("task via %s failed: %s", a["name"], type(e).__name__)
             continue
         ms = int((time.monotonic() - start) * 1000)
         await asyncio.to_thread(_save_task, t.prompt, a["name"], model, "done", out, ms, tried)
         return {"agent": a["name"], "model": model, "response": out, "ms": ms, "tried": tried}
-    if tried and all(x.endswith(": AgentBusy") for x in tried):
+    status = routing.task_exhaustion(tried)
+    if status == 409:
         raise HTTPException(409, {"error": "busy", "tried": tried})
+    if status == 429:
+        raise HTTPException(429, {"error": "cooling", "tried": tried})
     await asyncio.to_thread(_save_task, t.prompt, None, None, "failed", "", 0, tried)
     raise HTTPException(503, {"error": "no agent could answer", "tried": tried})
 
