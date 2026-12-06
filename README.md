@@ -178,12 +178,13 @@ nginx serves `/srv/web` (owned by your Pi user) on port 80, tailnet only. `scrip
 | `/srv/web/index.html` | `http://web/`: cyberpunk hub with live readout + hive-brain panel (replaces the old starter; a hand-made page is kept) |
 | `/srv/web/dash/` | `http://web/dash/`: every Pi up/down, temp, disk, memory, units, lane logins, overseer targets |
 | `/srv/web/queue/` | `http://web/queue/`: brain's jobs, with failures and filters (read-only) |
+| `/srv/web/pulse/` | `http://web/pulse/`: fleet heartbeat, per-Pi vitals, uploads, and delegation savings. Add `?demo=1` for labelled sample data. Savings numbers wait on `GET /api/overseer/savings`. |
 | `/srv/web/tdt/` | `http://web/tdt/`: Top Down Takeover playable demo |
 | `/srv/web/games/<name>/index.html` | `http://web/games/<name>/` |
 | `/srv/web/files/` | `http://web/files/` (directory listing) |
 | — | `http://web/health` (for overseer) |
 
-The hub-owned folders (`assets/ dash/ queue/ tdt/ hub/`) are replaced on every deploy; `games/`, `files/` and anything else you add are never touched.
+The hub-owned folders (`assets/ dash/ queue/ pulse/ tdt/ hub/`) are replaced on every deploy; `games/`, `files/` and anything else you add are never touched.
 
 **Dashboard data.** The browser only talks to web. nginx proxies fixed, GET-only paths (`/api/brain/health`, `/api/brain/jobs`, `/api/lane/<lane>/health`, `/api/overseer/health`, `/api/overseer/fleet`) over MagicDNS, so there's no CORS and no token in the browser or the repo.
 Without tokens the hub still works from the `/health` endpoints (overseer's `/health` carries login status and per-host summaries). To unlock more, add any of these to `/etc/uploader.env` **on web**, then `sudo ~/pi-uploader/scripts/update.sh`:

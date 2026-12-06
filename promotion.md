@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-05 (America/New_York).
 
+## 2026-12-05 — Pulse is in the repo, and it is not on the web Pi
+
+**What's new:** The hub has a Pulse page for fleet heartbeat, per-Pi vitals, upload charts, and delegation savings. The savings panel stays on "savings feed pending" until overseer answers `GET /savings`. Nothing was deployed.
+
+**How we got here:** The page was already finished at `D:\delegation\pulse\index.html` and was copied into `web/site/pulse/`. The home, cluster, and queue navs link to it. `web-hub.sh` only copied `assets`, `dash`, `queue`, and `tdt`, so Pulse was added to that list or `update.sh` would skip the folder. nginx gained a GET-only proxy at `/api/overseer/savings`.
+
+**Interesting facts:** The copied page matches the source byte for byte, SHA256 `A073A177F6DC205704A0D8774A11AC92F6A5B30154B5624D0E39141BCDAFFA77`. It contains no token. `?demo=1` is built into the page. `http://web/pulse/` was not opened.
+
+**Hook:** The vitals page is in the repo. The savings numbers wait on the ledger.
+
 ## 2026-12-05 — Free agents are live, and the smoke test did not pay DeepSeek
 
 **What's new:** Overseer is running the pinned Groq, Gemini, and OpenRouter agents. A real delegate smoke put mac, the PS4, the MSI, and Gemini to work. DeepSeek answered HTTP 402, so the paid lane did not serve a job.
