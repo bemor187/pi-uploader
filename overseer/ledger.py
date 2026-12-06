@@ -14,6 +14,23 @@ from pathlib import Path
 CALLERS = ("claude-code", "grok-build", "grok-bot", "codex", "chatgpt", "other")
 CHART_LANES = ("mac", "ps4", "msi", "free", "deepseek")
 OUTCOMES = ("pass", "fail", "refusal", "busy")
+_ATTEMPT_FROM = {
+    "ok": "pass",
+    "pass": "pass",
+    "busy": "busy",
+    "cooled": "busy",
+    "refused": "refusal",
+    "refusal": "refusal",
+    "down": "fail",
+    "failed": "fail",
+    "fail": "fail",
+}
+_RECENT = {"pass": "P", "fail": "F", "refusal": "R", "busy": "B"}
+_LIVE = {"pass": "up", "busy": "busy", "fail": "down", "refusal": "down"}
+_SCORE_WINDOW = 50
+_MIN_RUNS = 10
+_PROBATION = 0.7
+_RETIRE = 0.5
 LANE_OF = {
     "garlic": "ps4",
     "ps4": "ps4",
@@ -80,6 +97,32 @@ def _float(value, default=0.0):
     return number if number > 0 else 0.0
 
 
+def _attempt_outcome(value):
+    return _ATTEMPT_FROM.get(str(value or "").strip().lower())
+
+
+def _normalize_attempts(raw):
+    """Lane tries for one job. Extra keys, including prompt text, are dropped."""
+    incoming = raw.get("attempts") if isinstance(raw, dict) else None
+    if not isinstance(incoming, list):
+        return []
+    cleaned = []
+    for item in incoming[:20]:
+        if not isinstance(item, dict):
+            continue
+        outcome = _attempt_outcome(item.get("outcome"))
+        if not outcome:
+            continue
+        one = {"lane": canon_lane(item.get("lane")), "outcome": outcome}
+        model = str(item.get("model") or "")[:80]
+        if model:
+            one["model"] = model
+        if item.get("secs") is not None:
+            one["secs"] = round(_float(item.get("secs")), 3)
+        cleaned.append(one)
+    return cleaned
+
+
 def normalize_job(raw):
     """Keep the ledger fields only. prompt, response, and any other key are dropped."""
     if not isinstance(raw, dict):
@@ -109,6 +152,9 @@ def normalize_job(raw):
     job_id = str(raw.get("job_id") or "")
     if _JOB_ID.fullmatch(job_id):
         rec["job_id"] = job_id
+    attempts = _normalize_attempts(raw)
+    if attempts:
+        rec["attempts"] = attempts
     return rec
 
 
@@ -132,10 +178,25 @@ def normalize_usage(raw):
     }
 
 
+def normalize_reset(raw):
+    """One manual score reset. Later scoring ignores earlier tries on this lane."""
+    if not isinstance(raw, dict):
+        raise ValueError("record must be an object")
+    return {
+        "record": "reset",
+        "ts": _float(raw.get("ts"), time.time()),
+        "lane": canon_lane(raw.get("lane")),
+    }
+
+
 def _is_usage(raw):
     return isinstance(raw, dict) and (
         raw.get("record") == "usage" or (
             "service" in raw and "lane" not in raw and "outcome" not in raw))
+
+
+def _is_reset(raw):
+    return isinstance(raw, dict) and raw.get("record") == "reset"
 
 
 def _has_job(path, job_id):
@@ -150,7 +211,12 @@ def _has_job(path, job_id):
 
 
 def append(path, raw):
-    rec = normalize_usage(raw) if _is_usage(raw) else normalize_job(raw)
+    if _is_usage(raw):
+        rec = normalize_usage(raw)
+    elif _is_reset(raw):
+        rec = normalize_reset(raw)
+    else:
+        rec = normalize_job(raw)
     path = Path(path)
     with _lock:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -261,7 +327,7 @@ def _window(records, prices, usage, start, end):
     callers = {}
 
     for rec in records:
-        if rec.get("record") == "usage":
+        if rec.get("record") in ("usage", "reset"):
             continue
         stamp = _float(rec.get("ts"))
         if start is not None and stamp < start:
@@ -357,6 +423,139 @@ def _window(records, prices, usage, start, end):
     return totals, by_service, by_caller
 
 
+def _job_attempts(rec):
+    """One row's lane tries. A row with no attempts list counts as its single outcome."""
+    if rec.get("record") in ("usage", "reset"):
+        return []
+    parsed = _normalize_attempts(rec)
+    if parsed:
+        return parsed
+    outcome = rec.get("outcome") if rec.get("outcome") in OUTCOMES else None
+    if outcome is None:
+        return []
+    one = {"lane": canon_lane(rec.get("lane")), "outcome": outcome}
+    model = str(rec.get("model") or "")[:80]
+    if model:
+        one["model"] = model
+    if rec.get("secs") is not None:
+        one["secs"] = round(_float(rec.get("secs")), 3)
+    return [one]
+
+
+def _latest_resets(records):
+    latest = {}
+    for rec in records:
+        if rec.get("record") != "reset":
+            continue
+        lane = canon_lane(rec.get("lane"))
+        stamp = _float(rec.get("ts"))
+        if lane not in latest or stamp >= latest[lane]:
+            latest[lane] = stamp
+    return latest
+
+
+def _median_ms(samples):
+    if not samples:
+        return None
+    ordered = sorted(samples)
+    count = len(ordered)
+    mid = count // 2
+    if count % 2:
+        median = ordered[mid]
+    else:
+        median = (ordered[mid - 1] + ordered[mid]) / 2.0
+    return int(round(median * 1000))
+
+
+def lane_scores(records, now):
+    """Perform-or-die board. Score uses the last 50 tries on that lane.
+
+    runs are pass + fail. A refusal or a busy try is not a run. Under 10 runs
+    the verdict is trial. Below 0.5 is retired, below 0.7 is probation.
+    A try counts as a failover when it is not a pass and a later try in the
+    same job uses a different lane. Tries strictly before that lane's newest
+    reset record are ignored.
+    """
+    today = _utc_day(now)
+    resets = _latest_resets(records)
+    per = {lane: [] for lane in CHART_LANES}
+    for rec in records:
+        attempts = _job_attempts(rec)
+        if not attempts:
+            continue
+        stamp = _float(rec.get("ts"))
+        fell = set()
+        last_index = {}
+        for index, item in enumerate(attempts):
+            last_index[item["lane"]] = index
+            if item["outcome"] == "pass":
+                continue
+            if any(later["lane"] != item["lane"] for later in attempts[index + 1:]):
+                fell.add(item["lane"])
+        for index, item in enumerate(attempts):
+            lane = item["lane"]
+            if lane not in per:
+                continue
+            if stamp < resets.get(lane, 0):
+                continue
+            per[lane].append({
+                "outcome": item["outcome"],
+                "model": item.get("model") or "",
+                "secs": item.get("secs"),
+                "failover": lane in fell and index == last_index.get(lane),
+                "today": _utc_day(stamp) == today,
+            })
+    board = []
+    for lane in CHART_LANES:
+        events = per[lane]
+        window = events[-_SCORE_WINDOW:]
+        passes = sum(1 for item in window if item["outcome"] == "pass")
+        fails = sum(1 for item in window if item["outcome"] == "fail")
+        runs = passes + fails
+        if runs == 0:
+            score = None
+            verdict = "trial"
+        else:
+            score = round((passes + 1) / (runs + 2), 4)
+            if runs < _MIN_RUNS:
+                verdict = "trial"
+            elif score < _RETIRE:
+                verdict = "retired"
+            elif score < _PROBATION:
+                verdict = "probation"
+            else:
+                verdict = "performing"
+        pass_secs = []
+        for item in window:
+            if item["outcome"] != "pass" or item["secs"] is None:
+                continue
+            pass_secs.append(_float(item["secs"]))
+        model = ""
+        for item in reversed(window):
+            if item["model"]:
+                model = item["model"]
+                break
+        row = {
+            "lane": lane,
+            "model": model,
+            "jobs_today": sum(1 for item in events if item["today"]),
+            "pass": passes,
+            "fail": fails,
+            "refusals": sum(1 for item in window if item["outcome"] == "refusal"),
+            "failovers": sum(1 for item in window if item["failover"]),
+            "score": score,
+            "verdict": verdict,
+            "recent": "".join(_RECENT[item["outcome"]] for item in window),
+        }
+        p50 = _median_ms(pass_secs)
+        if p50 is not None:
+            row["p50_ms"] = p50
+        if window:
+            row["status"] = _LIVE[window[-1]["outcome"]]
+        board.append(row)
+    return board
+
+
 def summarize(records, prices, now=None):
     now = time.time() if now is None else float(now)
     usage = _latest_usage(records)
@@ -381,7 +580,7 @@ def summarize(records, prices, now=None):
         start = _day_start(day)
         lanes = {lane: 0 for lane in CHART_LANES}
         for rec in records:
-            if rec.get("record") == "usage" or rec.get("outcome") != "pass":
+            if rec.get("record") in ("usage", "reset") or rec.get("outcome") != "pass":
                 continue
             stamp = _float(rec.get("ts"))
             if stamp < start or stamp >= start + 86400:
@@ -405,4 +604,5 @@ def summarize(records, prices, now=None):
         "by_service": all_time["by_service"],
         "by_caller": all_time["by_caller"],
         "windows": packed,
+        "lanes": lane_scores(records, now),
     }

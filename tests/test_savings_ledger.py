@@ -139,5 +139,124 @@ class MathTests(unittest.TestCase):
         self.assertEqual(set(view["daily"][0]["lanes"]), set(ledger.CHART_LANES))
 
 
+class LaneScoreTests(unittest.TestCase):
+    def test_empty_board_is_trial(self):
+        lanes = ledger.summarize([], prices(), 1_700_000_000)["lanes"]
+        self.assertEqual([row["lane"] for row in lanes], ["mac", "ps4", "msi", "free", "deepseek"])
+        for row in lanes:
+            self.assertEqual(row["verdict"], "trial")
+            self.assertIsNone(row["score"])
+            self.assertNotIn("status", row)
+            self.assertEqual(row["recent"], "")
+
+    def test_score_boundaries(self):
+        now = 1_700_000_000
+
+        def rows(lane, outcomes):
+            return [job(ts=now, lane=lane, outcome=item, secs=1.5) for item in outcomes]
+
+        performing = ledger.summarize(rows("mac", ["pass"] * 10), prices(), now)["lanes"][0]
+        self.assertEqual(performing["pass"], 10)
+        self.assertEqual(performing["fail"], 0)
+        self.assertEqual(performing["score"], round(11 / 12, 4))
+        self.assertEqual(performing["verdict"], "performing")
+        self.assertEqual(performing["status"], "up")
+        self.assertEqual(performing["recent"], "P" * 10)
+        self.assertEqual(performing["p50_ms"], 1500)
+        self.assertEqual(performing["jobs_today"], 10)
+
+        retired = ledger.summarize(rows("ps4", ["pass"] * 2 + ["fail"] * 8), prices(), now)
+        ps4 = next(row for row in retired["lanes"] if row["lane"] == "ps4")
+        self.assertEqual(ps4["score"], 0.25)
+        self.assertEqual(ps4["verdict"], "retired")
+        self.assertEqual(ps4["status"], "down")
+
+        probation = ledger.summarize(rows("msi", ["pass"] * 6 + ["fail"] * 4), prices(), now)
+        msi = next(row for row in probation["lanes"] if row["lane"] == "msi")
+        self.assertEqual(msi["score"], round(7 / 12, 4))
+        self.assertEqual(msi["verdict"], "probation")
+
+        window = ledger.summarize(rows("free", ["fail"] * 5 + ["pass"] * 60), prices(), now)
+        free = next(row for row in window["lanes"] if row["lane"] == "free")
+        self.assertEqual(free["pass"], 50)
+        self.assertEqual(free["fail"], 0)
+        self.assertEqual(len(free["recent"]), 50)
+        self.assertEqual(free["jobs_today"], 65)
+        self.assertEqual(free["verdict"], "performing")
+
+    def test_old_row_refusal_failover_and_reset(self):
+        now = 1_700_000_000
+        old = ledger.summarize([job(ts=now, lane="garlic", outcome="pass")], prices(), now)
+        ps4 = next(row for row in old["lanes"] if row["lane"] == "ps4")
+        self.assertEqual(ps4["pass"], 1)
+        self.assertEqual(ps4["verdict"], "trial")
+        self.assertEqual(old["totals"]["jobs_offloaded"], 1)
+
+        refused = ledger.summarize(
+            [job(ts=now, lane="free", outcome="refusal") for _ in range(3)], prices(), now)
+        free = next(row for row in refused["lanes"] if row["lane"] == "free")
+        self.assertEqual(free["refusals"], 3)
+        self.assertEqual(free["pass"], 0)
+        self.assertEqual(free["fail"], 0)
+        self.assertIsNone(free["score"])
+        self.assertEqual(free["verdict"], "trial")
+        self.assertEqual(free["recent"], "RRR")
+        self.assertNotIn("p50_ms", free)
+
+        hopped = ledger.normalize_job(job(
+            ts=now, lane="ps4", outcome="pass", attempts=[
+                {"lane": "mac", "outcome": "fail", "model": "gemma", "secs": 2,
+                 "prompt": "SECRET-ATTEMPT"},
+                {"lane": "cooled", "outcome": "cooled"},
+                {"lane": "ps4", "outcome": "ok", "secs": 4},
+            ]))
+        blob = json.dumps(hopped)
+        self.assertNotIn("SECRET", blob)
+        self.assertNotIn("prompt", blob)
+        self.assertEqual(hopped["attempts"][0]["outcome"], "fail")
+        self.assertNotIn("prompt", hopped["attempts"][0])
+        self.assertEqual(hopped["attempts"][1]["outcome"], "busy")
+        self.assertEqual(hopped["attempts"][2]["outcome"], "pass")
+        view = ledger.summarize([hopped], prices(), now)
+        mac = view["lanes"][0]
+        self.assertEqual(mac["fail"], 1)
+        self.assertEqual(mac["failovers"], 1)
+        self.assertEqual(mac["model"], "gemma")
+        self.assertEqual(mac["status"], "down")
+        ps4 = next(row for row in view["lanes"] if row["lane"] == "ps4")
+        self.assertEqual(ps4["pass"], 1)
+        self.assertEqual(ps4["failovers"], 0)
+        self.assertEqual(ps4["p50_ms"], 4000)
+        self.assertEqual(view["totals"]["jobs_offloaded"], 1)
+
+        after = ledger.summarize([
+            job(ts=now - 10, lane="mac", outcome="fail"),
+            {"record": "reset", "lane": "mac", "ts": now - 5, "prompt": "NOPE"},
+            job(ts=now, lane="mac", outcome="pass", secs=2),
+        ], prices(), now)["lanes"][0]
+        self.assertEqual(after["fail"], 0)
+        self.assertEqual(after["pass"], 1)
+        self.assertEqual(after["recent"], "P")
+        self.assertEqual(after["verdict"], "trial")
+        self.assertEqual(after["score"], round(2 / 3, 4))
+
+    def test_reset_row_stores_no_prompt_and_does_not_count_as_a_job(self):
+        now = 1_700_000_000
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "savings.jsonl"
+            stored = ledger.append(path, {
+                "record": "reset", "lane": "msi", "ts": now, "prompt": "SECRET-RESET",
+            })
+            self.assertTrue(stored["stored"])
+            loaded = ledger.load(path)
+        self.assertEqual(loaded, [{"record": "reset", "ts": float(now), "lane": "msi"}])
+        self.assertNotIn("SECRET", json.dumps(loaded))
+        view = ledger.summarize(
+            loaded + [job(ts=now, lane="msi", outcome="pass")], prices(), now)
+        self.assertEqual(view["totals"]["jobs_offloaded"], 1)
+        msi = next(row for row in view["lanes"] if row["lane"] == "msi")
+        self.assertEqual(msi["pass"], 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
