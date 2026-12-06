@@ -158,6 +158,46 @@ def normalize_job(raw):
     return rec
 
 
+_USAGE_TYPES = (
+    "input", "output", "cache_read", "cache_creation",
+    "cache_creation_5m", "cache_creation_1h",
+)
+
+
+def _usage_counts(info):
+    """Keep the token-type counters. Any other key, including text, is dropped."""
+    if not isinstance(info, dict):
+        return {}
+    return {key: _int(info.get(key)) for key in _USAGE_TYPES if key in info}
+
+
+def _usage_models(raw):
+    incoming = raw.get("models") if isinstance(raw, dict) else None
+    if not isinstance(incoming, dict):
+        return {}
+    cleaned = {}
+    for name, info in list(incoming.items())[:40]:
+        model = str(name or "")[:80]
+        counts = _usage_counts(info)
+        if model and any(counts.values()):
+            cleaned[model] = counts
+    return cleaned
+
+
+def _model_token_total(models):
+    total = 0
+    for counts in (models or {}).values():
+        if not isinstance(counts, dict):
+            continue
+        if "cache_creation" in counts:
+            created = _int(counts.get("cache_creation"))
+        else:
+            created = _int(counts.get("cache_creation_5m")) + _int(counts.get("cache_creation_1h"))
+        total += (_int(counts.get("input")) + _int(counts.get("output"))
+                  + _int(counts.get("cache_read")) + created)
+    return total
+
+
 def normalize_usage(raw):
     """A cumulative paid-usage snapshot. Latest row per service wins. No prompt text."""
     if not isinstance(raw, dict):
@@ -167,8 +207,14 @@ def normalize_usage(raw):
     for day, info in incoming.items():
         if not _DAY.fullmatch(str(day)) or not isinstance(info, dict):
             continue
-        days[str(day)] = _int(info.get("tokens"))
-    return {
+        models = _usage_models(info)
+        entry = {"tokens": _int(info.get("tokens"))}
+        if models:
+            entry["models"] = models
+            if not entry["tokens"]:
+                entry["tokens"] = _model_token_total(models)
+        days[str(day)] = entry
+    rec = {
         "record": "usage",
         "ts": _float(raw.get("ts"), time.time()),
         "service": str(raw.get("service") or "")[:40],
@@ -176,6 +222,10 @@ def normalize_usage(raw):
         "days": days,
         "source": str(raw.get("source") or "")[:80],
     }
+    models = _usage_models(raw)
+    if models:
+        rec["models"] = models
+    return rec
 
 
 def normalize_reset(raw):
@@ -270,6 +320,135 @@ def _dollars(row, tokens_in, tokens_out):
             + tokens_out * float(row["output_per_million"])) / 1_000_000
 
 
+def _dominant_model(models):
+    best_name = None
+    best_n = -1
+    for name, counts in (models or {}).items():
+        total = _model_token_total({name: counts})
+        if total > best_n:
+            best_name, best_n = name, total
+    return best_name
+
+
+def _snapshot_models(snapshot):
+    """All-time per-model counts. Top-level models win; otherwise the days are summed."""
+    if not isinstance(snapshot, dict):
+        return {}
+    models = snapshot.get("models")
+    if isinstance(models, dict) and models:
+        return models
+    merged = {}
+    days = snapshot.get("days") if isinstance(snapshot.get("days"), dict) else {}
+    for info in days.values():
+        inner = info.get("models") if isinstance(info, dict) else None
+        if not isinstance(inner, dict):
+            continue
+        for name, counts in inner.items():
+            if not isinstance(counts, dict):
+                continue
+            dest = merged.setdefault(str(name), {})
+            for key in _USAGE_TYPES:
+                if key in counts:
+                    dest[key] = dest.get(key, 0) + _int(counts.get(key))
+    return merged
+
+
+def _saved_rate_row(prices, service, snapshot):
+    """Input/output rates for delegated work.
+
+    The latest usage snapshot's dominant model wins. The service's flat
+    input/output rates are the fallback when that model has no rate row.
+    """
+    flat = _price(prices, service)
+    if flat is None:
+        return None, None
+    catalog = flat.get("models") if isinstance(flat.get("models"), dict) else {}
+    dominant = _dominant_model(_snapshot_models(snapshot))
+    spec = catalog.get(dominant) if dominant else None
+    if isinstance(spec, dict) and "input_per_million" in spec and "output_per_million" in spec:
+        return spec, dominant
+    return flat, flat.get("model")
+
+
+def _type_totals(models):
+    totals = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0}
+    if not models:
+        return None
+    for counts in models.values():
+        if not isinstance(counts, dict):
+            continue
+        totals["input"] += _int(counts.get("input"))
+        totals["output"] += _int(counts.get("output"))
+        totals["cache_read"] += _int(counts.get("cache_read"))
+        if "cache_creation" in counts:
+            totals["cache_creation"] += _int(counts.get("cache_creation"))
+        else:
+            totals["cache_creation"] += (
+                _int(counts.get("cache_creation_5m")) + _int(counts.get("cache_creation_1h")))
+    return totals
+
+
+def _spend_dollars(prices, service, models):
+    """Sum each token type times its model rate. None if any model has no rate."""
+    flat = _price(prices, service)
+    catalog = flat.get("models") if isinstance(flat, dict) and isinstance(flat.get("models"), dict) else {}
+    if not models:
+        return None
+    total = 0.0
+    for name, counts in models.items():
+        spec = catalog.get(name)
+        if not isinstance(spec, dict):
+            return None
+        needed = ("input_per_million", "output_per_million", "cache_read_per_million",
+                  "cache_creation_5m_per_million", "cache_creation_1h_per_million")
+        if any(key not in spec for key in needed):
+            return None
+        total += _int(counts.get("input")) * float(spec["input_per_million"])
+        total += _int(counts.get("output")) * float(spec["output_per_million"])
+        total += _int(counts.get("cache_read")) * float(spec["cache_read_per_million"])
+        if "cache_creation_5m" in counts or "cache_creation_1h" in counts:
+            total += _int(counts.get("cache_creation_5m")) * float(spec["cache_creation_5m_per_million"])
+            total += _int(counts.get("cache_creation_1h")) * float(spec["cache_creation_1h_per_million"])
+        else:
+            total += _int(counts.get("cache_creation")) * float(spec["cache_creation_5m_per_million"])
+    return round(total / 1_000_000, 6)
+
+
+def _models_for(snapshot, start, end):
+    """Per-model counts inside [start, end). Top-level models cover an open window."""
+    if not isinstance(snapshot, dict):
+        return None
+    days = snapshot.get("days") if isinstance(snapshot.get("days"), dict) else {}
+    merged = {}
+    saw = False
+    if days:
+        for day, info in days.items():
+            if not _DAY.fullmatch(str(day)):
+                continue
+            stamp = _day_start(str(day))
+            if start is not None and stamp < start:
+                continue
+            if end is not None and stamp >= end:
+                continue
+            models = info.get("models") if isinstance(info, dict) else None
+            if not isinstance(models, dict):
+                continue
+            saw = True
+            for name, counts in models.items():
+                if not isinstance(counts, dict):
+                    continue
+                dest = merged.setdefault(str(name), {})
+                for key in _USAGE_TYPES:
+                    if key in counts:
+                        dest[key] = dest.get(key, 0) + _int(counts.get(key))
+        if saw:
+            return merged
+    if start is None and end is None:
+        models = _snapshot_models(snapshot)
+        return models or None
+    return None
+
+
 def _utc_day(ts):
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
 
@@ -323,8 +502,10 @@ def _window(records, prices, usage, start, end):
     deepseek_priced = _price(prices, "deepseek") is not None
     saved_by_service = {}
     dollars_by_service = {}
+    paid_by_caller = {}
     unpriced = False
     callers = {}
+    rate_for = {}
 
     for rec in records:
         if rec.get("record") in ("usage", "reset"):
@@ -345,6 +526,7 @@ def _window(records, prices, usage, start, end):
         if lane == "deepseek":
             jobs_paid += 1
             deepseek_tokens += tokens_in + tokens_out
+            paid_by_caller[caller] = paid_by_caller.get(caller, 0) + tokens_in + tokens_out
             row = _price(prices, "deepseek")
             if row is not None:
                 deepseek_usd += _dollars(row, tokens_in, tokens_out)
@@ -353,7 +535,9 @@ def _window(records, prices, usage, start, end):
         tokens_saved += tokens_in + tokens_out
         saved_by_service[caller] = saved_by_service.get(caller, 0) + tokens_in + tokens_out
         callers[caller]["tokens_saved"] += tokens_in + tokens_out
-        row = _price(prices, caller)
+        if caller not in rate_for:
+            rate_for[caller] = _saved_rate_row(prices, caller, usage.get(caller))
+        row, _priced_model = rate_for[caller]
         if row is None or dollars_by_service.get(caller) is None and caller in dollars_by_service:
             unpriced = True
             dollars_by_service[caller] = None
@@ -363,18 +547,19 @@ def _window(records, prices, usage, start, end):
 
     services = set(saved_by_service) | set(usage)
     by_service = []
-    spend_blocks_share = False
-    spent_sum = 0
+    scope = []
+    excluded = []
+    scoped_saved = 0
+    scoped_spent = 0
+    scoped_paid = 0
     for service in sorted(services):
         if service == "deepseek":
             continue
         saved = saved_by_service.get(service, 0)
         spent = _spent_tokens(usage.get(service), start, end)
         known = spent is not None
-        if saved and not known:
-            spend_blocks_share = True
-        if known:
-            spent_sum += spent
+        models = _models_for(usage.get(service), start, end)
+        by_type = _type_totals(models)
         dollars = dollars_by_service.get(service)
         if saved == 0:
             usd_est = 0.0
@@ -382,23 +567,37 @@ def _window(records, prices, usage, start, end):
             usd_est = None
         else:
             usd_est = round(dollars, 6)
-        by_service.append({
+        row = {
             "service": service,
             "tokens_saved": saved,
             "usd_saved_est": usd_est,
             "spend_known": known,
             "tokens_spent": spent if known else None,
-        })
+        }
+        if by_type is not None:
+            row["tokens_spent_by_type"] = by_type
+            usd_spent = _spend_dollars(prices, service, models)
+            if usd_spent is not None:
+                row["usd_spent"] = usd_spent
+        priced_model = _saved_rate_row(prices, service, usage.get(service))[1]
+        if priced_model:
+            row["priced_model"] = priced_model
+        by_service.append(row)
+        # Known spend and a price: this caller is in the share. Anything
+        # saved without both is listed and left out, and does not null it.
+        if saved and known and _price(prices, service) is not None:
+            scope.append(service)
+            scoped_saved += saved
+            scoped_spent += spent
+            scoped_paid += paid_by_caller.get(service, 0)
+        elif saved:
+            excluded.append(service)
 
-    if tokens_saved and (unpriced or spend_blocks_share):
-        share = None
-    elif not tokens_saved and not spent_sum and not deepseek_tokens:
-        share = None
-    elif unpriced or spend_blocks_share:
-        share = None
+    if scope:
+        denom = scoped_saved + scoped_spent + scoped_paid
+        share = round(scoped_saved / denom, 6) if denom else None
     else:
-        denom = tokens_saved + spent_sum + deepseek_tokens
-        share = round(tokens_saved / denom, 6) if denom else None
+        share = None
 
     priced_dollars = [v for v in dollars_by_service.values() if v is not None]
     if unpriced or not priced_dollars and tokens_saved:
@@ -415,6 +614,8 @@ def _window(records, prices, usage, start, end):
         "usd_saved_est": usd_saved,
         "deepseek_usd": None if not deepseek_priced else round(deepseek_usd, 6),
         "offload_share": share,
+        "offload_share_scope": scope,
+        "offload_share_excluded": excluded,
     }
     by_caller = [
         {"caller": name, "jobs": info["jobs"], "tokens_saved": info["tokens_saved"]}

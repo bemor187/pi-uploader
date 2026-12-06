@@ -369,12 +369,25 @@ function render() {
   const j24 = jobs.filter(j => (j.updated || j.created) > day), done24 = j24.filter(j => j.status === "done").length, fail24 = j24.filter(j => j.status === "failed").length;
   const temps = hsx.map(x => num(x.f && !x.f.stale ? x.f.temp_c : null)).filter(v => v !== null);
   const hot = temps.length ? Math.max(...temps) : null;
+  const scopeNames = { "claude-code": "Claude Code", "grok-build": "Grok Build", "grok-bot": "Grok Bot", codex: "Codex", chatgpt: "ChatGPT" };
+  const scopeText = (totals) => {
+    const names = totals && totals.offload_share_scope;
+    if (!Array.isArray(names) || !names.length) return "";
+    return "of " + names.map((name) => scopeNames[name] || name).join(" + ") + " work";
+  };
+  const sharePct = (share) => {
+    const pct = 100 * num(share);
+    if (pct === null) return "—";
+    const abs = Math.abs(pct);
+    const digits = abs > 0 && abs < 1 ? Math.min(6, Math.ceil(-Math.log10(abs))) : 0;
+    return fmt(pct, digits) + "%";
+  };
   const kp = [
     ["Pis healthy", `${up}/${HOSTS.length}`, down ? `${down} down` : warn ? `${warn} warn/stale` : "all green"],
     ["Uploads · 24h", S.jobs ? fmt(done24) : "—", S.jobs ? `${fail24} failed · ${jobs.filter(j => j.status === "queued" || j.status === "running").length} in flight` : "queue locked"],
     ["Success · 24h", S.jobs && done24 + fail24 ? fmt(100 * done24 / (done24 + fail24)) + "%" : "—", "done ÷ (done + failed)"],
     ["Hottest Pi", hot === null ? "—" : fmt(hot, 1) + "°", hot === null ? "" : hsx.find(x => x.f && x.f.temp_c === hot)?.h.name || ""],
-    ["Offloaded · all time", S.sav ? big(S.sav.totals.jobs_offloaded) + " jobs" : "—", S.sav ? (num(S.sav.totals.offload_share) !== null ? `${fmt(100 * S.sav.totals.offload_share)}% of all work` : "share needs paid-usage data") : "savings feed pending"],
+    ["Offloaded · all time", S.sav ? big(S.sav.totals.jobs_offloaded) + " jobs" : "—", S.sav ? (num(S.sav.totals.offload_share) !== null ? `${sharePct(S.sav.totals.offload_share)} ${scopeText(S.sav.totals) || "of priced work"}` : "share needs paid-usage data") : "savings feed pending"],
     ["Saved (est.)", S.sav && num(S.sav.totals.usd_saved_est) !== null ? "$" + fmt(S.sav.totals.usd_saved_est, S.sav.totals.usd_saved_est < 1 ? 4 : 2) : "—", S.sav ? (num(S.sav.totals.usd_saved_est) !== null ? "API-price equivalent" : "no API price for these callers yet") : ""],
   ];
   $("#kpis").innerHTML = kp.map(([l, v, s]) => `<div class="kpi flash"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
@@ -450,7 +463,7 @@ function render() {
   $("#skpis").innerHTML = [
     ["Jobs offloaded", sv ? big(st.jobs_offloaded) : "—", sv ? `vs ${big(st.jobs_paid)} on paid lanes` : ""],
     ["Tokens kept off paid", sv ? big(st.tokens_saved) : "—", "estimate (chars ÷ 4 unless provider counts)"],
-    ["Offload share", sv && num(st.offload_share) !== null ? fmt(100 * st.offload_share) + "%" : "—", sv && st.offload_share == null ? "needs known paid spend" : "offloaded ÷ (offloaded + paid)"],
+    ["Offload share", sv && num(st.offload_share) !== null ? sharePct(st.offload_share) : "—", sv && st.offload_share == null ? "needs known paid spend" : (scopeText(st) || "offloaded ÷ (offloaded + paid)")],
     ["DeepSeek spent", sv && num(st.deepseek_usd) !== null ? "$" + fmt(st.deepseek_usd, 2) : "—", "the only metered lane"],
   ].map(([l, v, s]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
   legend($("#lgDaily"), LANES.map(l => [l, LC[l]]));
@@ -487,7 +500,7 @@ function demo(url) {
   if (url === "/api/overseer/fleet") return { ok: true, status: 200, data: { brain: host("brain", { throttled: 917504 }), tiktok: host("tiktok"), insta: host("insta"), clapper: host("clapper"), web: host("web", { throttled: 917504 }), overseer: host("overseer") } };
   if (url === "/api/overseer/health") return { ok: true, status: 200, data: { overseer: "ok", down: ["login:insta"], alerts: true, agents: ["garlic", "msi", "groq"], targets: { "agent:garlic": { ok: true }, "agent:msi": { ok: true }, "lane:tiktok": { ok: true }, "lane:insta": { ok: true }, "login:insta": { ok: false, detail: "not logged in" }, "backup:brain": { ok: true } } } };
   if (url.startsWith("/api/brain/jobs")) { const P = ["tiktok", "insta", "clapper"], out = []; for (let i = 0; i < 120; i++) { const t = now - rnd(0, 86400); out.push({ id: i, platform: P[i % 3], status: Math.random() < .86 ? "done" : Math.random() < .5 ? "failed" : "queued", created: t, updated: t }); } return { ok: true, status: 200, data: out }; }
-  if (url === "/api/overseer/savings") { const daily = []; for (let i = 13; i >= 0; i--) daily.push({ date: new Date((now - i * 86400) * 1e3).toISOString().slice(0, 10), lanes: { mac: Math.round(rnd(10, 40)), ps4: Math.round(rnd(5, 25)), msi: Math.round(rnd(5, 20)), free: Math.round(rnd(5, 30)), deepseek: Math.round(rnd(0, 6)) } }); return { ok: true, status: 200, data: { totals: { jobs_offloaded: 1240, jobs_paid: 310, tokens_saved: 4.1e6, usd_saved_est: 61.4, deepseek_usd: 0.82, offload_share: .8 }, daily, by_service: [{ service: "claude-code", tokens_saved: 2.6e6, usd_saved_est: 39, spend_known: true, tokens_spent: 9e5 }, { service: "grok-bot", tokens_saved: 1.1e6, usd_saved_est: 16.5, spend_known: false }, { service: "grok-build", tokens_saved: 4e5, usd_saved_est: 5.9, spend_known: false }], lanes: [{ lane: "mac", status: "up", model: "google/gemma-4-e4b", jobs_today: 41, pass: 46, fail: 3, refusals: 1, failovers: 4, p50_ms: 6200, recent: "PPPPPPPRPPPPPPPPPPPPFPPPPPPPPPPPPPPPPPPPPFPPPPPPPP" }, { lane: "ps4", status: "busy", model: "Qwen3.5-9B", jobs_today: 22, pass: 40, fail: 10, refusals: 0, failovers: 9, p50_ms: 14800, recent: "PPFPPPPFPPPPPFPPPPBPPFPPPPPPFPPPPPPFPPPPFPPPPFPPFP" }, { lane: "msi", status: "up", model: "qwen/qwen3-1.7b", jobs_today: 18, pass: 28, fail: 22, refusals: 2, failovers: 15, p50_ms: 3100, recent: "PFPFFPPFPPFFPFPPFPFFPPFPFPPFFPPFPFPFFPPFPFPPFFPFPF" }, { lane: "free", status: "up", model: "groq · gemini · openrouter", jobs_today: 26, pass: 6, fail: 1, refusals: 0, failovers: 1, p50_ms: 1900, recent: "PPPPFPP" }, { lane: "deepseek", status: "up", model: "deepseek-chat", jobs_today: 3, pass: 30, fail: 0, refusals: 0, failovers: 0, p50_ms: 4200, recent: "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPP" }], by_caller: [{ caller: "claude-code", jobs: 700, tokens_saved: 2.6e6 }, { caller: "grok-bot", jobs: 410, tokens_saved: 1.1e6 }, { caller: "grok-build", jobs: 130, tokens_saved: 4e5 }] } }; }
+  if (url === "/api/overseer/savings") { const daily = []; for (let i = 13; i >= 0; i--) daily.push({ date: new Date((now - i * 86400) * 1e3).toISOString().slice(0, 10), lanes: { mac: Math.round(rnd(10, 40)), ps4: Math.round(rnd(5, 25)), msi: Math.round(rnd(5, 20)), free: Math.round(rnd(5, 30)), deepseek: Math.round(rnd(0, 6)) } }); return { ok: true, status: 200, data: { totals: { jobs_offloaded: 1240, jobs_paid: 310, tokens_saved: 4.1e6, usd_saved_est: 61.4, deepseek_usd: 0.82, offload_share: .8, offload_share_scope: ["claude-code"], offload_share_excluded: ["grok-bot"] }, daily, by_service: [{ service: "claude-code", tokens_saved: 2.6e6, usd_saved_est: 39, spend_known: true, tokens_spent: 9e5 }, { service: "grok-bot", tokens_saved: 1.1e6, usd_saved_est: 16.5, spend_known: false }, { service: "grok-build", tokens_saved: 4e5, usd_saved_est: 5.9, spend_known: false }], lanes: [{ lane: "mac", status: "up", model: "google/gemma-4-e4b", jobs_today: 41, pass: 46, fail: 3, refusals: 1, failovers: 4, p50_ms: 6200, recent: "PPPPPPPRPPPPPPPPPPPPFPPPPPPPPPPPPPPPPPPPPFPPPPPPPP" }, { lane: "ps4", status: "busy", model: "Qwen3.5-9B", jobs_today: 22, pass: 40, fail: 10, refusals: 0, failovers: 9, p50_ms: 14800, recent: "PPFPPPPFPPPPPFPPPPBPPFPPPPPPFPPPPPPFPPPPFPPPPFPPFP" }, { lane: "msi", status: "up", model: "qwen/qwen3-1.7b", jobs_today: 18, pass: 28, fail: 22, refusals: 2, failovers: 15, p50_ms: 3100, recent: "PFPFFPPFPPFFPFPPFPFFPPFPFPPFFPPFPFPFFPPFPFPPFFPFPF" }, { lane: "free", status: "up", model: "groq · gemini · openrouter", jobs_today: 26, pass: 6, fail: 1, refusals: 0, failovers: 1, p50_ms: 1900, recent: "PPPPFPP" }, { lane: "deepseek", status: "up", model: "deepseek-chat", jobs_today: 3, pass: 30, fail: 0, refusals: 0, failovers: 0, p50_ms: 4200, recent: "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPP" }], by_caller: [{ caller: "claude-code", jobs: 700, tokens_saved: 2.6e6 }, { caller: "grok-bot", jobs: 410, tokens_saved: 1.1e6 }, { caller: "grok-build", jobs: 130, tokens_saved: 4e5 }] } }; }
   return { ok: true, status: 200, data: { ok: true } };
 }
 if (DEMO) { $("#demoTag").hidden = false; const t0 = Date.now(); hist = []; for (let i = 120; i > 0; i--) { const s = { t: t0 - i * 60e3, h: {} }; HOSTS.forEach((h, k) => s.h[h.name] = { temp: 50 + k * 3 + Math.sin(i / 9 + k) * 4, mem: 8 + k * 1.5 + Math.cos(i / 13 + k) * 2, load: .1 }); hist.push(s); } }
