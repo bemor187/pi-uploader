@@ -16,8 +16,12 @@ SPEC = (
     "msi=openai:http://msi:1234/v1|qwen,"
     "local=ollama:http://127.0.0.1:11434|qwen2.5:1.5b,"
     "groq=openai:https://api.groq.com/openai/v1|key=GROQ_API_KEY,"
+    "cloudflare=openai:https://api.cloudflare.com/client/v4/accounts/ACCOUNT/ai/v1"
+    "|@cf/meta/llama-3.3-70b-instruct-fp8-fast|key=CLOUDFLARE_API_TOKEN,"
     "gemini=openai:https://generativelanguage.googleapis.com/v1beta/openai"
     "|gemini-flash-latest|key=GEMINI_API_KEY,"
+    "nvidia=openai:https://integrate.api.nvidia.com/v1"
+    "|nvidia/nemotron-3.5-super-vl-120b-a12b|key=NVIDIA_API_KEY,"
     "openrouter=openai:https://openrouter.ai/api/v1"
     "|google/gemma-4-26b-a4b-it:free|key=OPENROUTER_API_KEY"
 )
@@ -51,6 +55,33 @@ class ParseTests(unittest.TestCase):
         chat, _ = routing.openai_endpoints(agents["msi"]["url"])
         self.assertEqual(chat, "http://msi:1234/v1/chat/completions")
 
+    def test_cloudflare_and_nvidia_stay_on_the_openai_path(self):
+        agents = {a["name"]: a for a in routing.parse_agents(SPEC)}
+        cf = agents["cloudflare"]
+        nv = agents["nvidia"]
+        self.assertEqual(cf["model"], "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+        self.assertEqual(cf["key_env"], "CLOUDFLARE_API_TOKEN")
+        self.assertFalse(cf["free_only"])
+        self.assertEqual(
+            cf["url"],
+            "https://api.cloudflare.com/client/v4/accounts/ACCOUNT/ai")
+        chat, models = routing.openai_endpoints(cf["url"])
+        self.assertEqual(
+            chat,
+            "https://api.cloudflare.com/client/v4/accounts/ACCOUNT/ai/v1/chat/completions")
+        self.assertEqual(
+            models,
+            "https://api.cloudflare.com/client/v4/accounts/ACCOUNT/ai/models/search"
+            "?task=Text%20Generation&per_page=100")
+        self.assertNotIn("/v1/models", models)
+        self.assertEqual(nv["model"], "nvidia/nemotron-3.5-super-vl-120b-a12b")
+        self.assertEqual(nv["key_env"], "NVIDIA_API_KEY")
+        self.assertFalse(nv["free_only"])
+        self.assertEqual(nv["url"], "https://integrate.api.nvidia.com")
+        chat, models = routing.openai_endpoints(nv["url"])
+        self.assertEqual(chat, "https://integrate.api.nvidia.com/v1/chat/completions")
+        self.assertEqual(models, "https://integrate.api.nvidia.com/v1/models")
+
     def test_bad_key_is_dropped_and_not_logged(self):
         with self.assertLogs("overseer.routing", level=logging.WARNING) as caught:
             agents = routing.parse_agents(
@@ -69,6 +100,21 @@ class ParseTests(unittest.TestCase):
 
     def test_gemini_model_ids_drop_models_prefix(self):
         ids = routing.list_model_ids({"data": [{"id": "models/gemini-flash-latest"}]})
+        self.assertEqual(ids, ["gemini-flash-latest"])
+
+    def test_cloudflare_search_ids_keep_the_at_name(self):
+        ids = routing.list_model_ids({
+            "result": [{
+                "id": "00000000-0000-4000-8000-000000000001",
+                "name": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            }]
+        })
+        self.assertEqual(ids, ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"])
+        self.assertEqual(routing.list_model_ids({"result": None, "success": False}), [])
+        ids = routing.list_model_ids({
+            "data": [{"id": "models/gemini-flash-latest", "name": "Gemini Flash"}],
+            "result": [{"id": "ignored", "name": "@cf/nope"}],
+        })
         self.assertEqual(ids, ["gemini-flash-latest"])
 
 
@@ -102,6 +148,8 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn("openrouter", names)
         self.assertNotIn("gemini", names)
         self.assertNotIn("groq", names)
+        self.assertNotIn("cloudflare", names)
+        self.assertNotIn("nvidia", names)
 
     def test_healthy_local_order_unchanged(self):
         agents = routing.parse_agents(SPEC)
@@ -163,6 +211,25 @@ class AskTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/openai/v1/", captured["url"])
         self.assertEqual(captured["headers"].get("Authorization"), "Bearer unit-test-key")
         self.assertEqual(captured["json"]["model"], "gemini-flash-latest")
+
+    async def test_cloudflare_chat_posts_the_at_name(self):
+        os.environ["UNIT_CF_KEY"] = "unit-test-key"
+        try:
+            agent = routing.parse_agents(
+                "cloudflare=openai:https://api.cloudflare.com/client/v4/accounts/ACCOUNT/ai/v1"
+                "|@cf/meta/llama-3.3-70b-instruct-fp8-fast|key=UNIT_CF_KEY")[0]
+            captured = self._client_returning(200)
+            text = await app._ask(agent, agent["model"], "hi", "", 5)
+        finally:
+            os.environ.pop("UNIT_CF_KEY", None)
+        self.assertEqual(text, "ok")
+        self.assertEqual(
+            captured["url"],
+            "https://api.cloudflare.com/client/v4/accounts/ACCOUNT/ai/v1/chat/completions")
+        self.assertEqual(
+            captured["json"]["model"], "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+        self.assertEqual(captured["headers"].get("Authorization"), "Bearer unit-test-key")
+        self.assertNotIn("max_tokens", captured["json"])
 
     async def test_429_cools_and_does_not_keep_the_body(self):
         self._client_returning(429, '{"error":{"message":"unit-secret-body"}}')

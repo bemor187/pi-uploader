@@ -5,8 +5,8 @@ at call time and are never logged. `key=` in an AGENTS entry is an env var
 name, never the secret itself.
 
 Cloud agents (those with key=) are for a pinned /task only. An unpinned task
-stays on local agents, because Gemini's free tier and OpenRouter :free models
-may use prompts for training.
+stays on local agents. Gemini, Groq, Cloudflare Workers AI, NVIDIA, and
+OpenRouter :free may use prompts for training.
 """
 import json
 import logging
@@ -90,10 +90,22 @@ def parse_agents(spec: str) -> list:
 
 
 def openai_endpoints(url: str) -> tuple:
-    """(chat_completions_url, models_url). Gemini is not under an extra /v1."""
+    """(chat_completions_url, models_url).
+
+    Gemini is not under an extra /v1. Cloudflare chat is the same OpenAI
+    path, but GET .../v1/models is HTTP 405. The list is GET
+    .../models/search, and list_model_ids keeps the @cf name instead of
+    the UUID. NVIDIA needs no special case.
+    """
     base = url.rstrip("/")
     if "generativelanguage.googleapis.com" in base:
         return f"{base}/chat/completions", f"{base}/models"
+    if "api.cloudflare.com" in base:
+        root = base.removesuffix("/v1")
+        return (
+            f"{root}/v1/chat/completions",
+            f"{root}/models/search?task=Text%20Generation&per_page=100",
+        )
     base = base.removesuffix("/v1")
     return f"{base}/v1/chat/completions", f"{base}/v1/models"
 
@@ -152,9 +164,22 @@ def normalize_model_id(model_id: str) -> str:
 
 
 def list_model_ids(payload: dict) -> list:
+    """OpenAI lists live under data[].id. Cloudflare search uses result[].
+
+    A name that starts with @ is the callable id. The search UUID is not.
+    """
+    body = payload or {}
+    rows = body.get("data") or body.get("result") or []
     out = []
-    for row in (payload or {}).get("data") or []:
-        mid = normalize_model_id(str(row.get("id") or ""))
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = row.get("name")
+        if isinstance(name, str) and name.startswith("@"):
+            raw = name
+        else:
+            raw = str(row.get("id") or "")
+        mid = normalize_model_id(raw)
         if mid:
             out.append(mid)
     return out
