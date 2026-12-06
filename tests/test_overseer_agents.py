@@ -1,4 +1,5 @@
 """Free-cloud agent parsing, quota cooldown, and pinned routing. No network."""
+import asyncio
 import logging
 import os
 import tempfile
@@ -156,6 +157,29 @@ class RouteTests(unittest.TestCase):
         names = [a["name"] for a in routing.select_agents(agents, {})]
         self.assertEqual(names, ["garlic", "msi", "local"])
 
+    def test_cloud_slots_and_local_stays_one(self):
+        agents = {a["name"]: a for a in routing.parse_agents(SPEC)}
+        self.assertEqual(routing.agent_slots(agents["garlic"]), 1)
+        self.assertEqual(routing.agent_slots(agents["msi"]), 1)
+        self.assertEqual(routing.agent_slots(agents["groq"]), 5)
+        self.assertEqual(routing.agent_slots(agents["nvidia"]), 2)
+        self.assertEqual(routing.agent_slots(agents["cloudflare"]), 2)
+        self.assertEqual(routing.agent_slots(agents["gemini"]), 2)
+        self.assertEqual(routing.agent_slots(agents["openrouter"]), 2)
+        previous = os.environ.get("AGENT_SLOTS")
+        os.environ["AGENT_SLOTS"] = "garlic=9,groq=4,nvidia=0,openrouter=99"
+        try:
+            self.assertEqual(routing.agent_slots(agents["garlic"]), 1)
+            self.assertEqual(routing.agent_slots(agents["groq"]), 4)
+            self.assertEqual(routing.agent_slots(agents["nvidia"]), 2)
+            self.assertEqual(
+                routing.agent_slots(agents["openrouter"]), routing.MAX_CLOUD_SLOTS)
+        finally:
+            if previous is None:
+                os.environ.pop("AGENT_SLOTS", None)
+            else:
+                os.environ["AGENT_SLOTS"] = previous
+
 
 class AskTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -295,6 +319,53 @@ class AskTests(unittest.IsolatedAsyncioTestCase):
             app.AGENTS = saved
         self.assertEqual(unpinned.exception.status_code, 409)
         self.assertEqual(called, ["garlic", "msi", "local"])
+
+    async def test_groq_holds_five_chats_and_garlic_holds_one(self):
+        app.AGENT_GATES.clear()
+        groq = routing.parse_agents(
+            "groq=openai:https://api.groq.com/openai/v1|key=GROQ_API_KEY")[0]
+        garlic = routing.parse_agents(
+            "garlic=openai:http://192.168.1.200:8080|Qwen3.5-9B")[0]
+        release = asyncio.Event()
+        started = []
+
+        async def slow(a, model, prompt, system, timeout):
+            started.append(a["name"])
+            await release.wait()
+            return "ok"
+
+        old = app._ask
+        app._ask = slow
+        jobs = []
+        try:
+            jobs = [asyncio.create_task(app.ask(groq, "m", "hi", "", 5, wait=False))
+                    for _ in range(5)]
+            for _ in range(50):
+                if started.count("groq") >= 5:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(started.count("groq"), 5)
+            with self.assertRaises(app.AgentBusy):
+                await app.ask(groq, "m", "hi", "", 5, wait=False)
+            garlic_job = asyncio.create_task(
+                app.ask(garlic, "m", "hi", "", 5, wait=False))
+            jobs.append(garlic_job)
+            for _ in range(50):
+                if started.count("garlic") >= 1:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(started.count("garlic"), 1)
+            with self.assertRaises(app.AgentBusy):
+                await app.ask(garlic, "m", "hi", "", 5, wait=False)
+            release.set()
+            for job in jobs:
+                self.assertEqual(await asyncio.wait_for(job, 1), "ok")
+        finally:
+            release.set()
+            app._ask = old
+            for job in jobs:
+                job.cancel()
+            app.AGENT_GATES.clear()
 
     async def test_paid_openrouter_model_is_not_sent(self):
         agents = routing.parse_agents(

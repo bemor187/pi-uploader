@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-06 (America/New_York).
 
+## 2026-12-06 — Cloud agents hold several chats, local agents stay at one
+
+**What's new:** A keyed cloud agent can run more than one chat at once. Groq's cap is 5, NVIDIA's is 2, and every other keyed agent is 2. Local agents stay at one. This is in the source only. The Pi still serves one chat per agent until this lands and overseer is restarted.
+
+**How we got here:** The per-agent lock is now a semaphore sized by `routing.agent_slots`. `AGENT_SLOTS=groq=5,nvidia=2` overrides a keyed agent. A value under 1 is ignored, and a value over 8 is clipped to 8. A name without `key=` stays at 1 even if `AGENT_SLOTS` names it. The delegate free-lane send cap is the sum of those slots (13), so a batch can fill Groq and, on HTTP 409, try the next free agent. Local lane caps stay at 1. One overseer process still serves local and cloud. A second systemd unit was not added.
+
+**Interesting facts:** Python 3.14 `python -m unittest discover -s tests -v` ran 63 tests, OK, in 0.435s. Delegate `python -m unittest tests.test_lanes tests.test_ledger_forward tests.test_usage_collect -v` ran 37 tests, OK, in 15.468s. `DELEGATE_MAX_PARALLEL` is still 6, so one delegate process can fill Groq's 5 and start one more cloud job.
+
+**Hook:** Five Groq chats at once, and the PS4 still gets one.
+
 ## 2026-12-06 — Cloudflare and NVIDIA join the pinned OpenAI agents
 
 **What's new:** Overseer can pin Cloudflare Workers AI and NVIDIA on the same OpenAI client as Groq, Gemini, and OpenRouter. The default models are `@cf/meta/llama-3.3-70b-instruct-fp8-fast` and `nvidia/nemotron-3.5-super-vl-120b-a12b`. Nothing is deployed yet.

@@ -22,7 +22,44 @@ QUOTA_CODES = {"rate_limit_exceeded", "insufficient_quota", "RESOURCE_EXHAUSTED"
 
 # Seconds to skip an agent after HTTP 429 or an explicit quota error.
 AGENT_COOLDOWN_S = float(os.environ.get("AGENT_COOLDOWN_S", "60"))
+
+# In-flight chats, not requests per minute. Agents without key= stay at 1
+# (the PS4 and the MSI each run one model). AGENT_SLOTS=groq=5,nvidia=2
+# overrides a keyed agent. A value above MAX_CLOUD_SLOTS is clipped.
+CLOUD_SLOTS = {"groq": 5, "nvidia": 2}
+OTHER_CLOUD_SLOTS = 2
+MAX_CLOUD_SLOTS = 8
 _cool_until = {}
+
+
+def _slot_overrides() -> dict:
+    out = {}
+    for part in os.environ.get("AGENT_SLOTS", "").split(","):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, _, num = part.partition("=")
+        try:
+            out[name.strip()] = int(num)
+        except ValueError:
+            continue
+    return out
+
+
+def agent_slots(agent: dict) -> int:
+    """How many chats this agent may run at once.
+
+    A local agent is always 1, even if AGENT_SLOTS names it.
+    """
+    if not agent.get("key_env"):
+        return 1
+    name = agent.get("name") or ""
+    override = _slot_overrides().get(name)
+    if override is not None and override >= 1:
+        slots = override
+    else:
+        slots = CLOUD_SLOTS.get(name, OTHER_CLOUD_SLOTS)
+    return max(1, min(int(slots), MAX_CLOUD_SLOTS))
 
 
 def reset_cooldowns():
