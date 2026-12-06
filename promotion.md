@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-05 (America/New_York).
 
+## 2026-12-05 — A null offload share is no longer a fake zero
+
+**What's new:** The Pulse header shows the offloaded job count. When `offload_share` is null, the subtitle says the share needs paid-usage data. The saved-estimate tile stays an em dash and says there is no API price for these callers yet.
+
+**How we got here:** Issue #19. The header used `totals.offload_share ?? 0`, so a null share rendered as 0% next to a real job count. The lower tile already hid a null share.
+
+**Interesting facts:** The edit is two lines in `web/site/pulse/index.html`. The job count moves into the big number. The percent stays in the subtitle, and only when the share is a number.
+
+**Hook:** A missing share is no longer a fake zero.
+
 ## 2026-12-05 — Lane scores are on the pulse page
 
 **What's new:** `http://web/pulse/` shows the five AI lanes, each on trial because no job has been scored yet. The savings tiles are no longer waiting on a missing feed. The totals are still zero.

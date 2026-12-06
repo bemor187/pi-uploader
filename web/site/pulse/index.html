@@ -374,8 +374,8 @@ function render() {
     ["Uploads · 24h", S.jobs ? fmt(done24) : "—", S.jobs ? `${fail24} failed · ${jobs.filter(j => j.status === "queued" || j.status === "running").length} in flight` : "queue locked"],
     ["Success · 24h", S.jobs && done24 + fail24 ? fmt(100 * done24 / (done24 + fail24)) + "%" : "—", "done ÷ (done + failed)"],
     ["Hottest Pi", hot === null ? "—" : fmt(hot, 1) + "°", hot === null ? "" : hsx.find(x => x.f && x.f.temp_c === hot)?.h.name || ""],
-    ["Offloaded · all time", S.sav ? fmt(100 * (S.sav.totals.offload_share ?? 0)) + "%" : "—", S.sav ? `${big(S.sav.totals.jobs_offloaded)} jobs` : "savings feed pending"],
-    ["Saved (est.)", S.sav && num(S.sav.totals.usd_saved_est) !== null ? "$" + fmt(S.sav.totals.usd_saved_est, 2) : "—", S.sav ? "API-price equivalent" : ""],
+    ["Offloaded · all time", S.sav ? big(S.sav.totals.jobs_offloaded) + " jobs" : "—", S.sav ? (num(S.sav.totals.offload_share) !== null ? `${fmt(100 * S.sav.totals.offload_share)}% of all work` : "share needs paid-usage data") : "savings feed pending"],
+    ["Saved (est.)", S.sav && num(S.sav.totals.usd_saved_est) !== null ? "$" + fmt(S.sav.totals.usd_saved_est, S.sav.totals.usd_saved_est < 1 ? 4 : 2) : "—", S.sav ? (num(S.sav.totals.usd_saved_est) !== null ? "API-price equivalent" : "no API price for these callers yet") : ""],
   ];
   $("#kpis").innerHTML = kp.map(([l, v, s]) => `<div class="kpi flash"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
 
