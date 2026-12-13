@@ -1,4 +1,7 @@
 [Unit]
+# crash loop: gives up after 20 starts in 10 min, unit goes failed, overseer resets it and restarts it (capped)
+StartLimitIntervalSec=600
+StartLimitBurst=20
 Description=Receive Pi stack backups sent with Taildrop and file them by host
 After=tailscaled.service
 Requires=tailscaled.service
