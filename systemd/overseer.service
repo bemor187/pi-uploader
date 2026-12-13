@@ -1,4 +1,7 @@
 [Unit]
+# crash loop: gives up after 20 starts in 10 min, unit goes failed, overseer resets it and restarts it (capped)
+StartLimitIntervalSec=600
+StartLimitBurst=20
 Description=Overseer (AI tasker + cluster monitor)
 After=network-online.target tailscaled.service ollama.service
 Wants=network-online.target
@@ -10,7 +13,7 @@ WorkingDirectory=/opt/uploader
 # 0.0.0.0 is fine: ufw only admits non-SSH traffic on tailscale0
 ExecStart=/opt/uploader/venv/bin/uvicorn overseer.app:app --host 0.0.0.0 --port 8200 --workers 1
 Restart=always
-RestartSec=5
+RestartSec=10
 MemoryMax=1G
 
 [Install]

@@ -14,6 +14,7 @@ import asyncio
 import getpass
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -22,7 +23,8 @@ from typing import Awaitable, Callable, Optional
 
 import httpx
 
-from overseer.guardrails import BACKUP_COOLDOWN, BACKUP_RERUN, disk_script, restart_decision, under_cap
+from overseer.guardrails import (BACKUP_COOLDOWN, BACKUP_RERUN, disk_script, global_under_cap, redact,
+                                 restart_decision, under_cap)
 
 log = logging.getLogger("overseer.fleet")
 
@@ -37,7 +39,10 @@ LOGIN_FIRST_DELAY = float(os.environ.get("LOGIN_FIRST_DELAY", "300"))
 LOGIN_LANES = [s.strip() for s in os.environ.get("LOGIN_LANES", "tiktok,insta,clapper").split(",") if s.strip()]
 DISK_WARN = float(os.environ.get("DISK_WARN_PCT", "90"))
 MEM_WARN = float(os.environ.get("MEM_WARN_PCT", "95"))
-TEMP_WARN = float(os.environ.get("TEMP_WARN_C", "80"))
+TEMP_WARN = float(os.environ.get("TEMP_WARN_C", "75"))
+TEMP_CRIT = float(os.environ.get("TEMP_CRIT_C", "80"))
+# the ntfy DOWN alert for an unreachable Pi waits this many minutes (rounded up to whole polls)
+UNREACHABLE_ALERT_MIN = float(os.environ.get("UNREACHABLE_ALERT_MIN", "10"))
 # restart a role's units when its health check is DOWN but the Pi still answers SSH. Off by default:
 # restarting a lane mid-post can leave a half-made post (it is never auto-retried, only alerted).
 AUTO_RESTART = os.environ.get("AUTO_RESTART", "0") == "1"
@@ -107,6 +112,8 @@ d["units"] = {u: run("systemctl", "is-active", u) or "unknown" for u in sys.argv
 print(json.dumps(d))
 '''
 
+# "reboot" is only reachable from the authenticated API by a human. Nothing automatic calls it
+# (guardrails.NEVER says so too).
 ACTIONS = ("status", "logs", "check", "restart", "update", "reboot")
 SELF_FORBIDDEN = {"restart", "update", "reboot"}  # would kill overseer mid-request; use SSH
 
@@ -121,6 +128,9 @@ _ssh_problem: dict = {}   # host -> last failure class, so a repeat poll does no
 _last_restart: dict = {}  # target -> ts
 _restart_times: dict = {}  # "host:unit" -> [timestamps]
 _restart_cap_alert: dict = {}
+_repair_times: list = []   # fleet-wide automatic unit repairs
+_global_cap_alert: float = 0.0
+_thermal_level: dict = {}  # host -> None|'warning'|'critical'
 _backup_at: dict = {}
 _disk_at: dict = {}
 _lane_token: Optional[str] = None
@@ -197,22 +207,38 @@ async def probe(host: str) -> dict:
     return json.loads(out.strip().splitlines()[-1])
 
 
+_THROTTLE_BITS = (
+    (0x1, "under-voltage now"), (0x2, "freq capped now"), (0x4, "throttled now"),
+    (0x8, "soft temp limit now"), (0x10000, "under-voltage since boot"),
+    (0x20000, "freq capped since boot"), (0x40000, "throttled since boot"),
+    (0x80000, "soft temp limit since boot"),
+)
+
+
+def thermal(d: dict) -> tuple:
+    """(level, text): level is None, 'warning' or 'critical'. Temperature and Pi throttle flags."""
+    temp = d.get("temp_c")
+    t = d.get("throttled")
+    parts = []
+    level = None
+    if temp is not None and temp >= TEMP_WARN:
+        level = "warning"
+        parts.append(f"{temp}C")
+    if temp is not None and temp >= TEMP_CRIT:
+        level = "critical"
+    if t is not None and t != 0:
+        level = "critical"
+        bits = ", ".join(name for bit, name in _THROTTLE_BITS if t & bit)
+        parts.append(f"throttled=0x{t:x}" + (f" ({bits})" if bits else ""))
+    return (level, "; ".join(parts)) if level else (None, "")
+
+
 def problems(d: dict) -> list:
     p = []
     if d.get("disk_pct", 0) >= DISK_WARN:
         p.append(f"disk {d['disk_pct']}% full")
     if d.get("mem_pct", 0) >= MEM_WARN:
         p.append(f"memory {d['mem_pct']}% used")
-    if d.get("temp_c") is not None and d["temp_c"] >= TEMP_WARN:
-        p.append(f"{d['temp_c']}C hot")
-    t = d.get("throttled")
-    if t:
-        if t & 0x1:
-            p.append("under-voltage NOW (power supply/cable)")
-        elif t & 0x10000:
-            p.append("under-voltage since boot (weak power supply/cable)")
-        if t & 0x4:
-            p.append("CPU throttled now")
     for u, s in (d.get("units") or {}).items():
         if s != "active":
             p.append(f"{u} {s}")
@@ -231,6 +257,47 @@ def _remember_failure(host: str, code: str):
     }
 
 
+def down_after_polls() -> int:
+    return max(1, math.ceil(UNREACHABLE_ALERT_MIN * 60 / FLEET_INTERVAL))
+
+
+async def ops_log(action: str, host: str, target: str, result: str, detail: str = ""):
+    """POST one row to brain's /ops. Never raises; falls back to the local event log."""
+    try:
+        body = {"source": "overseer", "host": host, "action": action, "target": target,
+                "result": result, "detail": redact(str(detail))[:2000]}
+        body = {k: (v if k == "detail" else redact(str(v))[:120]) for k, v in body.items()}
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.post(f"{os.environ.get('BRAIN_URL', 'http://brain').rstrip('/')}/ops", json=body,
+                             headers={"Authorization": f"Bearer {os.environ.get('API_TOKEN', '')}"})
+            r.raise_for_status()
+    except Exception as e:
+        log.warning("ops log failed (%s): %s %s %s", type(e).__name__, action, host, target)
+        try:
+            if _event:
+                await asyncio.to_thread(_event, "ops", f"{action} {host} {target}",
+                                        redact(f"{result}: {detail}")[:500])
+        except Exception:
+            pass
+
+
+async def _check_thermal(host: str, d: dict):
+    level, text = thermal(d)
+    d["thermal"] = {"level": level, "text": text}
+    prev = _thermal_level.get(host)
+    if level == prev:
+        return
+    _thermal_level[host] = level
+    if _alert:
+        if level == "warning":
+            await _alert(f"TEMP WARN: {host}", f"{host}: {text}", "default", "thermometer")
+        elif level == "critical":
+            await _alert(f"TEMP CRIT: {host}", f"{host}: {text}", "urgent", "fire")
+        elif prev:
+            await _alert(f"TEMP OK: {host}", f"{host} back to normal", "low", "thermometer")
+    await ops_log("thermal", host, host, level or "ok", text or f"back to normal (was {prev})")
+
+
 async def _note_ssh_failure(host: str, text: str):
     code = classify_ssh_failure(text)
     detail = ssh_failure_detail(code, text)
@@ -240,7 +307,11 @@ async def _note_ssh_failure(host: str, text: str):
     _remember_failure(host, code)
     log.warning("fleet ssh %s %s", host, code)
     if _record:
-        await _record(f"ssh:{host}", False, detail, down_after=1)
+        mins = round(UNREACHABLE_ALERT_MIN)
+        await _record(f"ssh:{host}", False, f"{detail} (unreachable for ~{mins} min)",
+                      down_after=down_after_polls())
+        if not was_down and _state.get(f"ssh:{host}", {}).get("ok") is False:
+            await ops_log("unreachable", host, f"ssh:{host}", "down", detail)
     # record() alerts on the up->down edge. A change while already down needs its own alert.
     if prev != code and was_down and _alert:
         await _alert(f"ssh:{host} {code}", detail, "high", "warning")
@@ -255,7 +326,11 @@ async def check_host(host: str):
     _ssh_problem[host] = None
     now = time.time()
     d.update(last_ok=now, problem=None, checked=now)
+    was_down = _state.get(f"ssh:{host}", {}).get("ok") is False
     await _record(f"ssh:{host}", True, f"ok (up {d.get('uptime_h')}h)")
+    if was_down and _state.get(f"ssh:{host}", {}).get("ok") is not False:
+        await ops_log("unreachable", host, f"ssh:{host}", "recovered", f"up {d.get('uptime_h')}h")
+    await _check_thermal(host, d)
     probs = problems(d)
     old = SNAP.get(host, {}).get("problems")
     new = [p for p in probs if p not in (old or [])]
@@ -339,6 +414,8 @@ async def auto_restart():
             continue
         _last_restart[target] = time.time()
         res = await do_action(host, "restart", who="auto")
+        await ops_log("restart", host, target, "ok" if res.get("ok") else "failed",
+                      f"exit {res.get('rc')}: {res['output'][-300:]}")
         await _alert(f"Auto-restart: {host}",
                      f"{target} was down but {host} answers SSH, so restarted "
                      f"{' '.join(FLEET[host])}: {res['output'][-300:]}", "default", "wrench")
@@ -369,12 +446,26 @@ async def _restart_dead_units():
             if not under_cap(times, now):
                 if now - _restart_cap_alert.get(key, 0) > RESTART_COOLDOWN:
                     _restart_cap_alert[key] = now
+                    await ops_log("restart", host, unit, "skipped", "per-unit cap (3/hour)")
                     await _alert(f"Restart cap: {host}",
                                  f"{unit} is still down and already restarted 3 times this hour. Leaving it.",
                                  "high", "warning")
                 continue
-            rc, out = await run(host, f"sudo -n systemctl restart {unit} && systemctl is-active {unit}", timeout=120)
+            global _global_cap_alert
+            if not global_under_cap(_repair_times, now):
+                if now - _global_cap_alert > RESTART_COOLDOWN:
+                    _global_cap_alert = now
+                    await ops_log("restart", host, unit, "skipped", "repair budget used up (fleet-wide cap)")
+                    await _alert("Repair budget used up",
+                                 f"{unit} on {host} is down but the fleet-wide hourly repair budget is used up. Leaving it.",
+                                 "high", "warning")
+                continue
+            rc, out = await run(
+                host, f"sudo -n systemctl reset-failed {unit}; sudo -n systemctl restart {unit} && systemctl is-active {unit}",
+                timeout=120)
             times.append(now)
+            _repair_times.append(now)
+            await ops_log("restart", host, unit, "ok" if rc == 0 else "failed", f"exit {rc}: {out[-300:]}")
             await _alert(f"Auto-restart: {unit}",
                          f"{why} on {host}. exit {rc}: {out[-300:]}", "default", "wrench")
 
@@ -391,6 +482,7 @@ async def _rerun_backups():
             continue
         _backup_at[host] = time.time()
         rc, out = await run(host, BACKUP_RERUN, timeout=600)
+        await ops_log("backup_rerun", host, "pi-backup.service", "ok" if rc == 0 else "failed", f"exit {rc}: {out[-300:]}")
         await _alert(f"Backup rerun: {host}", f"exit {rc}: {out[-300:]}", "default", "wrench")
 
 
@@ -410,6 +502,8 @@ async def _clear_disks():
             continue
         _disk_at[host] = time.time()
         rc, out = await run(host, script, timeout=180)
+        await ops_log("disk_cleanup", host, "/", "ok" if rc == 0 else "failed",
+                      f"disk was {snap.get('disk_pct')}%. exit {rc}: {out[-300:]}")
         await _alert(f"Disk cleanup: {host}",
                      f"disk was {snap.get('disk_pct')}%. exit {rc}: {out[-300:]}", "default", "wrench")
 

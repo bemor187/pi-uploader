@@ -1,0 +1,27 @@
+[Unit]
+Description=Claude Code remote-control (Duet) on brain
+# Sessions are reached over the tailnet, so wait for Tailscale as well as the network.
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+# A crash loop gives up after 20 starts in 10 min; overseer then resets and restarts it (capped).
+StartLimitIntervalSec=600
+StartLimitBurst=20
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+# Must be a trusted project dir: Claude never saves trust for a home directory,
+# so `claude remote-control` started from ~ stops at the trust prompt with no TTY.
+WorkingDirectory=__HOME__/duet
+# Auth lives in __HOME__/.claude/.credentials.json (owned by __USER__, mode 600).
+# No secrets in this file.
+Environment=HOME=__HOME__
+Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=__HOME__/.local/bin/claude remote-control
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

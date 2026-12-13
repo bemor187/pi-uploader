@@ -4,12 +4,14 @@ The model never picks the shell command. Restart, backup and disk cleanup
 are fixed checks. A flow patch can only edit selector, text, or name on
 steps that already exist.
 """
+import os
 import re
 
 RESTART_LIMIT = 3
 RESTART_WINDOW = 3600
 BACKUP_COOLDOWN = 6 * 3600
 REPAIR_LIMIT_PER_DAY = 3
+REPAIR_GLOBAL_PER_HOUR = int(os.environ.get("REPAIR_GLOBAL_PER_HOUR", "10"))
 
 # Spoken in alerts. The code paths below are the enforcement, not this string.
 NEVER = (
@@ -41,6 +43,11 @@ def restart_decision(host: str, unit_state: str, lane_detail: str, is_self: bool
 
 def under_cap(timestamps: list, now: float, limit: int = RESTART_LIMIT, window: float = RESTART_WINDOW) -> bool:
     return sum(1 for ts in timestamps if now - ts < window) < limit
+
+
+def global_under_cap(timestamps: list, now: float, limit: int = REPAIR_GLOBAL_PER_HOUR) -> bool:
+    """Fleet-wide budget of automatic unit repairs per hour."""
+    return under_cap(timestamps, now, limit=limit, window=RESTART_WINDOW)
 
 
 def disk_script(home: str) -> str:

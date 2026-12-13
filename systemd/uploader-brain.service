@@ -1,4 +1,7 @@
 [Unit]
+# crash loop: gives up after 20 starts in 10 min, unit goes failed, overseer resets it and restarts it (capped)
+StartLimitIntervalSec=600
+StartLimitBurst=20
 Description=Uploader brain (API + queue + dispatcher)
 After=network-online.target tailscaled.service
 Wants=network-online.target
@@ -9,7 +12,7 @@ EnvironmentFile=/etc/uploader.env
 WorkingDirectory=/opt/uploader
 ExecStart=/opt/uploader/venv/bin/uvicorn brain.app:app --host 127.0.0.1 --port 8000 --workers 1
 Restart=always
-RestartSec=5
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target

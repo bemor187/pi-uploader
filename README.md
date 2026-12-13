@@ -274,6 +274,26 @@ Taildrop must be allowed in the Tailscale admin console (it's on by default for 
 
 If brain is restored, everything queued up to its last backup comes back. Jobs that were running are marked failed, so you can check them and use `/retry`.
 
+## Self-healing
+
+Three layers, cheapest first:
+
+1. **systemd.** Every stack unit has `Restart=always` and `StartLimitIntervalSec=600` / `StartLimitBurst=20`, so a crash loop gives up after 20 starts in 10 minutes and the unit goes `failed`. `sudo ./scripts/self-heal.sh` (run by `setup.sh` on every role; `--dry-run` shows what would change) installs drop-ins for the units present on that Pi. It never restarts a service.
+2. **Hardware watchdog.** The same script pins `RuntimeWatchdogSec=1m` and `RebootWatchdogSec=2m` in `/etc/systemd/system.conf.d/50-pi-stack-watchdog.conf`, so a hung Pi is reset by the hardware.
+3. **overseer** (`AUTO_REPAIR=1`). A failed unit gets `systemctl reset-failed` then `restart`, capped at 3 per unit per hour and `REPAIR_GLOBAL_PER_HOUR` (10) across the fleet. It never restarts itself and never reboots a Pi automatically (reboot exists only as an authenticated API action).
+
+Alerts (ntfy): a Pi unreachable for `UNREACHABLE_ALERT_MIN` minutes (10); temperature warning at `TEMP_WARN_C` (75), critical at `TEMP_CRIT_C` (80) or when `vcgencmd get_throttled` is not `0x0`.
+
+Every automatic action is logged on brain and readable with:
+
+```bash
+curl -s -H "Authorization: Bearer $API_TOKEN" "http://brain/ops?limit=50"
+```
+
+### Claude remote-control on brain
+
+Runs as the systemd unit `claude-remote-control.service` (`User=bemor`, working directory `~/duet`, starts after `tailscaled`). Install it with `sudo ./scripts/setup-remote-control.sh`. Authentication stays in `~/.claude/.credentials.json`; it is never in the unit or the repo. Check it with `systemctl status claude-remote-control` and `journalctl -u claude-remote-control -f`.
+
 ## Operations
 
 ```bash

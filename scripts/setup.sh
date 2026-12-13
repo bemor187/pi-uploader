@@ -193,6 +193,8 @@ if [[ $ROLE == overseer || $ROLE == brain ]]; then
   systemctl daemon-reload && systemctl enable --now pi-backup-receiver.service
 fi
 systemctl daemon-reload && systemctl enable --now pi-backup.timer
+step "Self-healing: watchdog + restart limits (scripts/self-heal.sh)"
+"$APP/scripts/self-heal.sh"
 sleep 3
 systemctl --no-pager --lines=5 status "$UNIT" || true
 echo
