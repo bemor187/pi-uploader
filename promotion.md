@@ -1,6 +1,16 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-12-06 (America/New_York).
+Last reviewed: 2026-12-13 (UTC, from MSI).
+
+## 2026-12-13 — Tailnet check found no shared browser
+
+**What's new:** The node notes now include the phone and the Mac that serves Postiz, and `docs/headless-browser.md` records the connect attempt. There is still no shared headless browser to point agents at.
+
+**How we got here:** `tailscale status --json` on MSI listed the existing nodes plus Brian's S25+. The Pis answered SSH and had no Chrome or Playwright process listening. The Mac answered on 443 with Postiz and rejected a shell on port 22, so its hardware model was not read. Playwright Python 1.65.2 and Node 1.66.0-alpha-2026-11-18 both got `401` on `ws://100.121.201.75:49637/` and `426` from CDP `/json/version`. Port 9222 did not connect.
+
+**Interesting facts:** Device-tree on the day read Pi 5 Model B Rev 1.0 for brain, web, and overseer, and Pi 4 Model B Rev 1.5 for tiktok, insta, and clapper. The README already said web and overseer were Pi 5 4GB. RAM was not re-measured. The only new tailnet name was `brians-s25` at `100.69.29.120`.
+
+**Hook:** The Mac is serving Postiz, and the shared browser still has no working socket.
 
 ## 2026-12-06 — Cloud agents hold several chats, local agents stay at one
 
