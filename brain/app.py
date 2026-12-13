@@ -72,6 +72,12 @@ def init_db():
                 platform TEXT PRIMARY KEY, paused INTEGER NOT NULL,
                 reason TEXT, updated REAL)"""
         )
+        # Audit trail of automatic repairs. Never dispatched to lanes, so kept apart from jobs.
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS ops_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, source TEXT, host TEXT,
+                action TEXT, target TEXT, result TEXT, detail TEXT)"""
+        )
 
 
 def row_to_dict(r: sqlite3.Row) -> dict:
@@ -299,6 +305,30 @@ async def status(job_id: str):
     if not r:
         raise HTTPException(404, "no such job")
     return row_to_dict(r)
+
+
+@app.post("/ops", dependencies=[Depends(auth)])
+async def ops_add(body: dict):
+    def clip(key: str, n: int) -> str:
+        return str(body.get(key) or "")[:n]
+
+    with db() as con:
+        cur = con.execute(
+            "INSERT INTO ops_log (ts, source, host, action, target, result, detail) VALUES (?,?,?,?,?,?,?)",
+            (time.time(), clip("source", 120), clip("host", 120), clip("action", 120),
+             clip("target", 120), clip("result", 120), clip("detail", 2000)),
+        )
+        con.execute("DELETE FROM ops_log WHERE id <= (SELECT MAX(id) FROM ops_log) - 5000")
+        return {"id": cur.lastrowid}
+
+
+@app.get("/ops", dependencies=[Depends(auth)])
+async def ops_list(limit: int = 100):
+    with db() as con:
+        rows = con.execute(
+            "SELECT * FROM ops_log ORDER BY id DESC LIMIT ?", (max(1, min(limit, 1000)),)
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 @app.get("/jobs", dependencies=[Depends(auth)])
