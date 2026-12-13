@@ -14,6 +14,17 @@ Once brain accepts the job, nothing else needs to stay on. Around it sit a stati
 | web | Pi 5 4GB | nginx static host: HTML games + files | `nginx` | 80 |
 | overseer | Pi 5 4GB | AI tasker (Ollama router) + cluster monitor/alerts | `overseer`, `ollama` | 8200 (11434 localhost only) |
 
+On 2026-12-13, `/proc/device-tree/model` over SSH read `Raspberry Pi 5 Model B Rev 1.0` on brain, web, and overseer, and `Raspberry Pi 4 Model B Rev 1.5` on tiktok, insta, and clapper. The 4GB figures in the table were already documented and were not re-measured.
+
+Other tailnet machines are not part of the uploader systemd layout. The shared-browser check is in [docs/headless-browser.md](docs/headless-browser.md). No separate M3 Mac was in `tailscale status --json` that day. `brians-macbook-air` is the only macOS node, and its board model was not read.
+
+| Host | Tailscale IP | OS | What MSI saw on 2026-12-13 |
+|---|---|---|---|
+| msi | 100.67.77.108 | windows | inventory host |
+| brians-macbook-air | 100.121.201.75 | macOS, board model unknown | Postiz on 443. No confirmed shared browser |
+| brians-s25 (Brian's S25+) | 100.69.29.120 | android | online phone. SSH port 22 did not accept a connection |
+| grokbot-user-419654031 | 100.106.29.59 | linux | known node. SSH port 22 timed out |
+
 Every Pi runs Raspberry Pi OS Lite 64-bit, and each one's Tailscale hostname is its role name.
 
 Everything except SSH is firewalled (ufw) to the `tailscale0` interface.
@@ -288,6 +299,7 @@ Updating code: `git -C ~/pi-uploader pull && sudo ~/pi-uploader/scripts/update.s
 On web it reloads nginx. It doesn't upgrade system packages, and it keeps `/etc/uploader.env` and the Pi's Clapper steps. Re-running the bootstrap line also works, and it does a full upgrade.
 
 ## Known limits
+- There is no confirmed shared headless browser on the tailnet. The 2026-12-13 check and the failed connect test are in [docs/headless-browser.md](docs/headless-browser.md).
 - TikTok and Instagram change their web UIs. When a step breaks, the failure screenshot shows which one.
   The selectors are near the top of each `lanes/*/app.py`.
 - Clapper's confirmation step is optional until calibrated, so before then "done" means the Post button was tapped.
