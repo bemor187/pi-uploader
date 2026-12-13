@@ -1,6 +1,16 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-12-06 (America/New_York).
+Last reviewed: 2026-12-13 (America/New_York).
+
+## 2026-12-13 — The Pi stack heals itself, and Duet survives a reboot
+
+**What's new:** Claude remote-control (what Duet connects to) now runs as a boot service on brain. All six Pis have restart limits on every stack unit and a pinned hardware watchdog. overseer resets a failed unit and restarts it, logs every automatic action to a new `/ops` log on brain, waits 10 minutes before paging about an unreachable Pi, and alerts on heat at 75°C (warning) and 80°C or any `get_throttled` flag (critical).
+
+**How we got here:** remote-control had been started by hand in an SSH login, with no tmux. Started headless from `~` it exits with "Workspace not trusted", because Claude never saves trust for a home directory, so a tmux wrapper would only have hung at the prompt. It runs from a trusted `~/duet` instead and needs no TTY at all. The audit found every long-running unit already had `Restart=always` and the watchdog already on (Raspberry Pi OS ships a 1-minute drop-in). The real gap was a unit that crash-loops into `failed` after hitting its start limit: a plain `systemctl restart` is refused there, so overseer now runs `reset-failed` first. The first run of `self-heal.sh` wrote drop-ins for all three lane instances on every lane Pi, because a template makes every instance "exist". It now touches only the enabled instance.
+
+**Interesting facts:** Reboot test: brain was back on SSH about 48 s after the reboot command, and remote-control started on its own 14 s after boot with the same environment ID. Lane test: `uploader-lane@insta` was stopped at 10:43:27 and overseer restarted it at 10:48:15, on its next 5-minute poll, logged as `/ops` row 1. Temperatures across the fleet at the audit: 45.2–59.8°C, all `throttled=0x0`. 29 unit tests pass in the modules that run without fastapi.
+
+**Hook:** Pulled the plug on a lane; the fleet put it back in under five minutes and wrote down that it did.
 
 ## 2026-12-06 — Cloud agents hold several chats, local agents stay at one
 
