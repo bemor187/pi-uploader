@@ -1,231 +1,209 @@
-"""X (Twitter) FastAPI lane for the Clapper Pi (Pixel 3a via ADB).
+"""X lane: posts text, an image, or a reply through x.com with headless Chromium.
 
-Posts text, text+image, or replies. Brain dispatches jobs here.
-Calibrate UI with: python -m lanes.x.dump_ui
+Same shape as the TikTok and Instagram lanes. Runs on the clapper Pi, port 8101,
+so it does not share the phone with the Clapper app. Selectors live in x_flow.json
+and fall back to the data-testid strings below. On failure a screenshot is saved
+to ~/uploader-work/debug/<job>.png.
 """
 import asyncio
-import base64
-import json
 import os
 import re
-import shlex
 import time
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from lanes.common.adb_state import adb_state_is_device
+from playwright.async_api import TimeoutError as PwTimeout
+
+from lanes.common.browser import add_login_routes, browser_page, dismiss_popups, try_click, type_caption
+from lanes.common.flow import load_flow, selector, validate_flow_patch
 from lanes.common.lane import DEBUG_DIR, LaneError, create_app
 
-ADB = os.environ.get("ADB", "adb")
-SERIAL = os.environ.get("ADB_SERIAL", "")
-PACKAGE = os.environ.get("X_PACKAGE", "com.twitter.android")
-FLOW_FILE = Path(os.environ.get("X_FLOW", str(Path(__file__).with_name("x_flow.json"))))
-REMOTE_DIR = "/sdcard/DCIM/Uploader"
+FLOW = load_flow(Path(__file__).with_name("x_flow.json"))
+COMPOSE_URL = "https://x.com/compose/post"
+HOME_URL = "https://x.com/home"
+LOGIN_URL = "https://x.com/i/flow/login"
+LOGIN_HINT = "not logged in to X; open http://clapper:8101/login?token=LANE_TOKEN to log in"
 REPLY_PREFIX = "__REPLYTO__:"
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+_STATUS_ID = re.compile(r"(?:status|statuses)/(\d+)")
 
-async def adb(*args: str, timeout: float = 120, check: bool = True) -> str:
-    cmd = [ADB] + (["-s", SERIAL] if SERIAL else []) + list(args)
-    proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-    )
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise LaneError(f"adb timed out: {' '.join(args)}")
-    text = out.decode(errors="replace")
-    if check and proc.returncode != 0:
-        raise LaneError(f"adb {' '.join(args)} failed: {text.strip()}")
-    return text
+_COMPOSER_DEFAULT = 'div[data-testid="tweetTextarea_0"]'
+_FILE_DEFAULT = 'input[data-testid="fileInput"]'
+_ATTACH_DEFAULT = 'div[data-testid="attachments"]'
+_POST_DEFAULT = 'button[data-testid="tweetButton"], button[data-testid="tweetButtonInline"]'
+_LOGGED_IN_DEFAULT = '[data-testid="SideNav_NewTweet_Button"], [data-testid="tweetTextarea_0"]'
 
-async def shell(cmd: str, **kw) -> str:
-    return await adb("shell", cmd, **kw)
 
-async def ensure_device():
-    out = await adb("get-state", check=False, timeout=15)
-    if not adb_state_is_device(out):
-        raise LaneError(f"phone not available over adb ({out.strip()}); check USB cable and debugging")
-    await shell("input keyevent KEYCODE_WAKEUP")
-    await shell("wm dismiss-keyguard", check=False)
-    await shell("svc power stayon usb", check=False)
+def _use_flow(override: dict | None) -> dict:
+    if override is None:
+        return FLOW
+    ok, reason = validate_flow_patch(FLOW, override)
+    if not ok:
+        raise LaneError(f"rejected flow patch: {reason}")
+    return override
 
-_BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 
-async def dump_nodes() -> list[dict]:
-    await shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml", check=False, timeout=30)
-    xml = await shell("cat /sdcard/ui.xml", check=False)
-    start = xml.find("<?xml")
-    if start < 0:
-        return []
-    try:
-        root = ET.fromstring(xml[start:].strip())
-    except ET.ParseError:
-        return []
-    nodes = []
-    for n in root.iter("node"):
-        m = _BOUNDS.match(n.get("bounds", ""))
-        if not m:
-            continue
-        x1, y1, x2, y2 = map(int, m.groups())
-        nodes.append({
-            "text": n.get("text", ""), "desc": n.get("content-desc", ""),
-            "id": n.get("resource-id", ""), "class": n.get("class", ""),
-            "clickable": n.get("clickable") == "true", "enabled": n.get("enabled") == "true",
-            "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
-        })
-    return nodes
+def _reply_url(reply_to: str) -> str:
+    raw = (reply_to or "").strip()
+    found = _STATUS_ID.search(raw)
+    if found:
+        return f"https://x.com/i/status/{found.group(1)}"
+    if raw.isdigit():
+        return f"https://x.com/i/status/{raw}"
+    raise LaneError("reply_to must be a status id or an x.com / twitter.com status URL")
 
-def _matches(node: dict, match: dict) -> bool:
-    for key in ("text", "desc", "id", "class"):
-        if key in match and node[key] != match[key]:
-            return False
-    for key in ("text", "desc", "id"):
-        rk = f"{key}_re"
-        if rk in match and not re.search(match[rk], node[key], re.I):
-            return False
-    if "any_re" in match and not any(re.search(match["any_re"], node[k], re.I) for k in ("text", "desc", "id")):
-        return False
-    if match.get("enabled") and not node["enabled"]:
-        return False
-    return True
 
-async def find(match: dict, timeout: float) -> dict | None:
-    deadline = time.monotonic() + timeout
-    while True:
-        nodes = await dump_nodes()
-        hits = [n for n in nodes if _matches(n, match)]
-        if hits:
-            return hits[match.get("index", 0)] if len(hits) > match.get("index", 0) else hits[0]
-        if time.monotonic() > deadline:
-            return None
-        await asyncio.sleep(1.2)
-
-async def tap(node: dict):
-    await shell(f"input tap {node['x']} {node['y']}")
-
-async def type_text(text: str):
-    ime = await shell("settings get secure default_input_method", check=False)
-    if "com.android.adbkeyboard" in ime:
-        b64 = base64.b64encode(text.encode()).decode()
-        await shell(f"am broadcast -a ADB_INPUT_B64 --es msg {b64}")
-        return
-    ascii_text = text.encode("ascii", "ignore").decode()
-    if ascii_text != text:
-        print("warning: non-ASCII dropped; install ADBKeyBoard for full unicode")
-    for i, line in enumerate(ascii_text.split("\n")):
-        if i:
-            await shell("input keyevent KEYCODE_ENTER")
-        if line:
-            esc = line.replace("%", r"\%").replace(" ", "%s")
-            await shell(f"input text {shlex.quote(esc)}")
-
-async def push_image(image: Path, job_id: str) -> str:
-    remote = f"{REMOTE_DIR}/{job_id}{image.suffix}"
-    await shell(f"mkdir -p {REMOTE_DIR}")
-    await adb("push", str(image), remote, timeout=300)
-    await shell(f"touch {remote}")
-    await shell(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{remote}", check=False)
-    return remote
-
-async def open_compose(reply_to: str | None = None):
-    await shell(f"am force-stop {PACKAGE}", check=False)
-    if reply_to:
-        url = reply_to if reply_to.startswith("http") else f"https://x.com/i/status/{reply_to}"
-        await shell(f"am start -a android.intent.action.VIEW -d {shlex.quote(url)} -p {PACKAGE}", check=False)
-        await asyncio.sleep(5)
-    else:
-        await shell(f"monkey -p {PACKAGE} -c android.intent.category.LAUNCHER 1", check=False)
-
-async def run_flow(text: str, has_image: bool, replying: bool):
-    flow = json.loads(FLOW_FILE.read_text())
-    key = "reply_steps" if replying else "steps"
-    steps = flow.get(key) or []
-    if not steps:
-        raise LaneError(f"X flow has no {key}; calibrate with: python -m lanes.x.dump_ui")
-    for i, step in enumerate(steps):
-        action = step["action"]
-        timeout = step.get("timeout", 20)
-        optional = step.get("optional", False)
-        label = step.get("label", f"step {i}")
-        when = step.get("when")
-        if when == "image" and not has_image:
-            continue
-        if action == "sleep":
-            await asyncio.sleep(step.get("seconds", 1))
-            continue
-        if action == "key":
-            await shell(f"input keyevent {step['key']}")
-            continue
-        if action == "type_text":
-            await type_text(text)
-            continue
-        if action == "hide_keyboard":
-            if "mInputShown=true" in await shell("dumpsys input_method", check=False):
-                await shell("input keyevent KEYCODE_BACK")
-                await asyncio.sleep(1)
-            continue
-        if action == "attach_image":
-            if not has_image:
-                continue
-            node = await find(step.get("match") or {}, timeout)
-            if node is None:
-                raise LaneError(f"X flow stuck at '{label}': image was not attached")
-            await tap(node)
-            await asyncio.sleep(step.get("after", 1.2))
-            continue
-        node = await find(step.get("match", {}), timeout)
-        if node is None:
-            if optional:
-                continue
-            raise LaneError(f"X flow stuck at '{label}': nothing matched {step.get('match')}")
-        if action == "tap":
-            await tap(node)
-            await asyncio.sleep(step.get("after", 1.2))
-        elif action == "wait":
-            pass
-        else:
-            raise LaneError(f"unknown flow action {action}")
-
-async def upload(media: Path, caption: str, job_id: str) -> dict:
-    """Called by the shared lane /run endpoint. media may be an image or a dummy for text-only."""
-    reply_to = None
+def _split_caption(caption: str) -> tuple[str | None, str]:
     text = caption or ""
-    if text.startswith(REPLY_PREFIX):
-        first, _, rest = text.partition("\n")
-        reply_to = first[len(REPLY_PREFIX):].strip()
-        text = rest
-    size = media.stat().st_size
-    has_image = media.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif"} and size > 100
+    if not text.startswith(REPLY_PREFIX):
+        return None, text
+    first, _, rest = text.partition("\n")
+    return _reply_url(first[len(REPLY_PREFIX):]), rest
+
+
+async def _logged_in(page, marker: str) -> bool:
+    url = page.url
+    if "/login" in url or "/i/flow/login" in url:
+        return False
+    if await page.locator('input[autocomplete="username"]').count():
+        return False
+    return await page.locator(marker).count() > 0
+
+
+async def _save_evidence(page, job_id: str):
+    try:
+        await page.screenshot(path=str(DEBUG_DIR / f"{job_id}.png"), full_page=True)
+    except Exception:
+        pass
+    try:
+        snap = await page.locator("body").aria_snapshot()
+        (DEBUG_DIR / f"{job_id}.txt").write_text(str(snap)[:50000], encoding="utf-8")
+    except Exception:
+        pass
+
+
+async def _open_composer(page, reply_url: str | None, composer_sel: str, logged_in_sel: str):
+    await page.goto(reply_url or COMPOSE_URL, wait_until="domcontentloaded")
+    await dismiss_popups(page)
+    if not await _logged_in(page, logged_in_sel):
+        raise LaneError(LOGIN_HINT)
+    box = page.locator(composer_sel).first
+    try:
+        await box.wait_for(state="visible", timeout=20_000)
+    except PwTimeout:
+        if reply_url is None:
+            raise LaneError("X composer did not appear", flow=True)
+        await try_click(page, page.locator('button[data-testid="reply"]'), 5_000)
+        try:
+            await box.wait_for(state="visible", timeout=15_000)
+        except PwTimeout:
+            raise LaneError("X reply box did not appear", flow=True)
+    return box
+
+
+async def _attach(page, file_sel: str, attach_sel: str, image: Path):
+    field = page.locator(file_sel).first
+    try:
+        await field.wait_for(state="attached", timeout=20_000)
+    except PwTimeout:
+        raise LaneError("X image button did not appear", flow=True)
+    await field.set_input_files(str(image))
+    try:
+        await page.locator(attach_sel).first.wait_for(state="visible", timeout=60_000)
+    except PwTimeout:
+        raise LaneError("X did not show the attached image", flow=True)
+
+
+async def _fill(page, box, text: str):
+    await box.click()
+    await page.keyboard.press("Control+A")
+    await page.keyboard.press("Backspace")
+    if text:
+        await type_caption(page, text)
+
+
+async def _click_post(page, post_sel: str):
+    deadline = time.monotonic() + 20
+    buttons = page.locator(post_sel)
+    while True:
+        count = await buttons.count()
+        for i in range(count):
+            btn = buttons.nth(i)
+            if not await btn.is_visible():
+                continue
+            if not await btn.is_enabled():
+                continue
+            if (await btn.get_attribute("aria-disabled")) == "true":
+                continue
+            await btn.click()
+            return
+        if time.monotonic() > deadline:
+            raise LaneError("X Post button never became clickable", flow=True)
+        await asyncio.sleep(0.5)
+
+
+async def _publish(page, post_sel: str):
+    confirm = page.locator('[data-testid="confirmationSheetConfirm"]')
+    try:
+        async with page.expect_response(
+            lambda r: "CreateTweet" in r.url and r.status == 200, timeout=30_000
+        ):
+            await _click_post(page, post_sel)
+            await try_click(page, confirm, 1_500)
+    except PwTimeout:
+        toast = page.get_by_text(re.compile(r"your post was sent", re.I))
+        if await toast.count() == 0:
+            raise LaneError("clicked Post but X did not confirm the post; check the account")
+
+
+async def upload(media: Path, caption: str, job_id: str, *, dry: bool = False, flow: dict | None = None) -> dict:
+    flow = _use_flow(flow)
+    composer_sel = selector(flow, "composer", _COMPOSER_DEFAULT)
+    file_sel = selector(flow, "file_input", _FILE_DEFAULT)
+    attach_sel = selector(flow, "attachments", _ATTACH_DEFAULT)
+    post_sel = selector(flow, "post", _POST_DEFAULT)
+    logged_in_sel = selector(flow, "logged_in", _LOGGED_IN_DEFAULT)
+    reply_url, text = _split_caption(caption)
+    size = media.stat().st_size if media.exists() else 0
+    has_image = media.suffix.lower() in IMAGE_EXT and size > 100
     if size > 100 and not has_image:
         raise LaneError("x lane only posts text or an image (jpg, png, webp, gif)")
-    remote = None
-    try:
-        await ensure_device()
-        if has_image:
-            remote = await push_image(media, job_id)
-        await open_compose(reply_to)
-        await run_flow(text, has_image, bool(reply_to))
-        return {"detail": "posted to X", "reply_to": reply_to or ""}
-    except Exception:
+    if not text.strip() and not has_image:
+        raise LaneError("X post needs text or an image")
+    async with browser_page("x") as page:
         try:
-            await shell(f"screencap -p /sdcard/{job_id}.png", check=False)
-            await adb("pull", f"/sdcard/{job_id}.png", str(DEBUG_DIR / f"{job_id}.png"), check=False)
-            await shell(f"rm -f /sdcard/{job_id}.png", check=False)
+            box = await _open_composer(page, reply_url, composer_sel, logged_in_sel)
+            # Attach before typing. X re-renders the composer when a photo lands
+            # and will drop text that was already in the box.
+            if has_image:
+                await _attach(page, file_sel, attach_sel, media)
+                box = page.locator(composer_sel).first
+            await _fill(page, box, text)
+            if dry:
+                return {"ok": True, "dry_run": True, "stopped_before": "post", "url": page.url, "reply": bool(reply_url)}
+            await _publish(page, post_sel)
+            return {"detail": "posted to X", "url": page.url, "reply_to": reply_url or ""}
         except Exception:
-            pass
-        raise
-    finally:
-        if remote:
-            await asyncio.sleep(30)
-            await shell(f"rm -f {remote}", check=False)
+            await _save_evidence(page, job_id)
+            raise
+
 
 async def check() -> dict:
-    await ensure_device()
-    pkgs = await shell("pm list packages", check=False)
-    return {
-        "device": (await adb("get-state", check=False)).strip(),
-        "x_installed": f"package:{PACKAGE}" in pkgs,
-        "package": PACKAGE,
-    }
+    async with browser_page("x") as page:
+        await page.goto(HOME_URL, wait_until="domcontentloaded")
+        try:
+            await page.locator(_LOGGED_IN_DEFAULT).first.wait_for(state="visible", timeout=20_000)
+        except PwTimeout:
+            pass
+        shot = DEBUG_DIR / "x-check.png"
+        await page.screenshot(path=str(shot))
+        return {"logged_in": await _logged_in(page, _LOGGED_IN_DEFAULT), "url": page.url, "screenshot": str(shot)}
 
-app = create_app("x", upload, check)
+
+async def dry_run(flow_override: dict | None = None) -> dict:
+    dummy = DEBUG_DIR / "x-dry.txt"
+    dummy.write_bytes(b"")
+    return await upload(dummy, "dry run do not post", "dryrun", dry=True, flow=flow_override)
+
+
+app = create_app("x", upload, check, dry_run)
+add_login_routes(app, "x", LOGIN_URL)

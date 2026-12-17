@@ -11,7 +11,7 @@ Once brain accepts the job, nothing else needs to stay on. Around it sit a stati
 | tiktok | Pi 4 4GB | Playwright Chromium → TikTok Studio web | `uploader-lane@tiktok` | 8100 |
 | insta | Pi 4 4GB | Playwright Chromium → instagram.com Reels | `uploader-lane@insta` | 8100 |
 | clapper | Pi 4 4GB | ADB → Clapper app on Pixel 3a | `uploader-lane@clapper` | 8100 |
-| clapper | Pi 4 4GB | ADB → X app on the same Pixel | `uploader-lane-x` | 8101 |
+| clapper | Pi 4 4GB | Playwright Chromium → x.com | `uploader-lane-x` | 8101 |
 | web | Pi 5 4GB | nginx static host: HTML games + files | `nginx` | 80 |
 | overseer | Pi 5 4GB | AI tasker (Ollama router) + cluster monitor/alerts | `overseer`, `ollama` | 8200 (11434 localhost only) |
 
@@ -57,7 +57,7 @@ http://tiktok:8100/login?token=<LANE_TOKEN>
 
 The Pi starts a real Chromium window and streams it to your phone's browser (noVNC).
 Log in normally, 2FA included, then open `http://tiktok:8100/login/done?token=<LANE_TOKEN>` to close it.
-The session stays in the Pi's browser profile across reboots. Do the same at `http://insta:8100/login?...`.
+The session stays in the Pi's browser profile across reboots. Do the same at `http://insta:8100/login?...` and at `http://clapper:8101/login?...` for X.
 Uploads pause while a login window is open, and it closes on its own after 15 minutes.
 
 Verify at `http://tiktok:8100/check?token=<LANE_TOKEN>`; it should show `"logged_in": true`.
@@ -87,24 +87,19 @@ The lane then runs a real browser inside a virtual display (xvfb).
 6. Optional: install [ADBKeyBoard](https://github.com/senzhk/ADBKeyBoard) and set it as the default keyboard so captions keep emoji.
    Without it, non-ASCII characters are dropped.
 
-### 3b. X lane (same Pixel, port 8101)
+### 3b. X lane (Playwright on clapper, port 8101)
 
-The X lane reuses the phone. After the clapper Pi has the new code:
+X posts from Chromium on the clapper Pi. The Pixel stays on the Clapper app. After `update.sh` on clapper:
 
 ```bash
-sed "s/__USER__/bemor/" /opt/uploader/systemd/uploader-lane-x.service | sudo tee /etc/systemd/system/uploader-lane-x.service
+sed -e "s/__USER__/bemor/" -e "s|__LAUNCHER__ ||" \
+  /opt/uploader/systemd/uploader-lane-x.service | sudo tee /etc/systemd/system/uploader-lane-x.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now uploader-lane-x
 curl -H "Authorization: Bearer $LANE_TOKEN" http://clapper:8101/check
 ```
 
-Calibrate the X screens the same way as Clapper. Step through compose, the photo picker, and a reply by hand, and on each screen run:
-
-```bash
-cd /opt/uploader && ./venv/bin/python -m lanes.x.dump_ui
-```
-
-Edit the matches in `lanes/x/x_flow.json`. `update.sh` keeps that file once it exists on the Pi, the same way it keeps `clapper_flow.json`. See `lanes/x/README.md`.
+`check` reports `"logged_in": true` once a session exists. Log in from your PC with `python scripts/export-login.py x`, or use the noVNC login page in section 2 at `http://clapper:8101/login?token=<LANE_TOKEN>`. Selectors are in `lanes/x/x_flow.json`. See `lanes/x/README.md`.
 
 ## 4. Submitting jobs (Grokbot / Claude Code)
 
@@ -279,7 +274,7 @@ overseer's own backups go to **brain**. Run one now with `sudo ~/pi-uploader/scr
 | all | `/etc/uploader.env` (tokens and settings) |
 | brain | job queue database |
 | tiktok, insta | browser profile, i.e. the platform login (caches skipped) |
-| clapper | calibrated `clapper_flow.json` and `x_flow.json`, the ADB key the Pixel trusts |
+| clapper | calibrated `clapper_flow.json`, the ADB key the Pixel trusts, the X browser profile |
 | web | everything in `/srv/web` |
 | overseer | its database, the Ollama service settings |
 
@@ -320,7 +315,7 @@ On web it reloads nginx. It doesn't upgrade system packages, and it keeps `/etc/
 - TikTok and Instagram change their web UIs. When a step breaks, the failure screenshot shows which one.
   The selectors are near the top of each `lanes/*/app.py`.
 - Clapper's confirmation step is optional until calibrated, so before then "done" means the Post button was tapped.
-- The X lane posts text, an image plus text, or a reply. It does not post video. When X changes its screens, re-run `python -m lanes.x.dump_ui` and update `lanes/x/x_flow.json`.
+- The X lane posts text, an image plus text, or a reply through x.com. It does not post video. When X changes the composer, update the selectors in `lanes/x/x_flow.json`. The failure screenshot shows which step broke.
 - Automated posting can trigger platform checks (captchas, "suspicious login"). Uploading at human-like rates helps.
 
 ## Support my work 🙏

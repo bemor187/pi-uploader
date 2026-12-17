@@ -1,21 +1,10 @@
 {
-  "_comment": "Starting guess for the X app on the Pixel (package com.twitter.android), not yet calibrated. On 2026-12-17 the phone was plugged into clapper in MIDI mode, so adb listed no device and dump_ui could not run. Walk compose and reply by hand and run: python -m lanes.x.dump_ui. steps is a new post. reply_steps runs after the lane opens the tweet URL. A step with \"when\": \"image\" is skipped for text-only posts. Match keys match the Clapper flow.",
+  "version": 1,
   "steps": [
-    {"label": "app loads", "action": "sleep", "seconds": 4},
-    {"label": "dismiss permission", "action": "tap", "match": {"text_re": "^(Allow|While using the app|Only this time|OK)$"}, "optional": true, "timeout": 3},
-    {"label": "compose button", "action": "tap", "match": {"desc_re": "(Compose|New post)"}, "timeout": 15},
-    {"label": "type text", "action": "type_text"},
-    {"label": "attach image if present", "action": "attach_image", "when": "image", "match": {"desc_re": "(photo|image|media|gallery)"}, "timeout": 12},
-    {"label": "post button", "action": "tap", "match": {"text_re": "^(Post|Tweet)$", "enabled": true}, "timeout": 20},
-    {"label": "confirmation", "action": "wait", "match": {"any_re": "(posted|sent|your post)"}, "timeout": 30, "optional": true}
-  ],
-  "reply_steps": [
-    {"label": "tweet loads", "action": "sleep", "seconds": 4},
-    {"label": "dismiss permission", "action": "tap", "match": {"text_re": "^(Allow|While using the app|Only this time|OK)$"}, "optional": true, "timeout": 3},
-    {"label": "reply button", "action": "tap", "match": {"desc_re": "^Reply"}, "timeout": 15},
-    {"label": "type text", "action": "type_text"},
-    {"label": "attach image if present", "action": "attach_image", "when": "image", "match": {"desc_re": "(photo|image|media|gallery)"}, "timeout": 12},
-    {"label": "post reply", "action": "tap", "match": {"text_re": "^(Reply|Post)$", "enabled": true}, "timeout": 20},
-    {"label": "confirmation", "action": "wait", "match": {"any_re": "(posted|sent|your reply)"}, "timeout": 30, "optional": true}
+    {"id": "logged_in", "action": "read", "selector": "[data-testid=\"SideNav_NewTweet_Button\"], [data-testid=\"tweetTextarea_0\"]"},
+    {"id": "composer", "action": "fill_caption", "selector": "div[data-testid=\"tweetTextarea_0\"]"},
+    {"id": "file_input", "action": "set_file", "selector": "input[data-testid=\"fileInput\"]"},
+    {"id": "attachments", "action": "wait", "selector": "div[data-testid=\"attachments\"]"},
+    {"id": "post", "action": "post", "selector": "button[data-testid=\"tweetButton\"], button[data-testid=\"tweetButtonInline\"]", "name": "Post", "final": true}
   ]
 }

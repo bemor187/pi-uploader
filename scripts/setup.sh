@@ -41,7 +41,6 @@ mkdir -p "$APP"
 # keep this Pi's calibrated Clapper steps on re-runs (the repo copy is only a first guess)
 KEEP_FLOW=()
 [[ -f "$APP/lanes/clapper/clapper_flow.json" ]] && KEEP_FLOW+=(--exclude lanes/clapper/clapper_flow.json)
-[[ -f "$APP/lanes/x/x_flow.json" ]] && KEEP_FLOW+=(--exclude lanes/x/x_flow.json)
 rsync -a --delete --exclude venv "${KEEP_FLOW[@]}" "$SRC/" "$APP/"
 if [[ $ROLE != web ]]; then   # web runs no Python
   python3 -m venv "$APP/venv"
@@ -119,6 +118,21 @@ case "$ROLE" in
     udevadm control --reload-rules && udevadm trigger
     usermod -aG plugdev "$RUN_USER"
     sudo -u "$RUN_USER" mkdir -p "$RUN_HOME/uploader-work"
+    step "clapper: Playwright for the X lane"
+    "$APP/venv/bin/pip" install -q playwright
+    apt-get install -y xvfb x11vnc novnc python3-websockify
+    if sudo -u "$RUN_USER" "$APP/venv/bin/playwright" install chromium && \
+       "$APP/venv/bin/playwright" install-deps chromium; then
+      echo "Playwright Chromium installed for X"
+    else
+      echo "Playwright's Chromium failed on this OS; falling back to Debian's chromium package"
+      apt-get install -y chromium
+      set_env CHROMIUM_PATH /usr/bin/chromium
+    fi
+    sudo -u "$RUN_USER" mkdir -p "$RUN_HOME/uploader-state" "$RUN_HOME/uploader-profiles" "$RUN_HOME/uploader-work"
+    # Only the X unit needs a display. Leave LAUNCHER empty so the Clapper ADB unit stays headless.
+    X_LAUNCHER=""
+    grep -q '^HEADLESS=0' "$ENVF" && X_LAUNCHER="/usr/bin/xvfb-run -a"
     ;;
   web)
     step "web: nginx static host (HTML games + files)"
@@ -183,9 +197,15 @@ ufw allow 22/tcp >/dev/null
 ufw allow in on tailscale0 >/dev/null
 ufw --force enable
 
+if [[ $ROLE == clapper ]]; then
+  sed -e "s/__USER__/$RUN_USER/" -e "s|__LAUNCHER__ |${X_LAUNCHER}${X_LAUNCHER:+ }|" \
+      "$APP/systemd/uploader-lane-x.service" > /etc/systemd/system/uploader-lane-x.service
+fi
+
 step "Enable $UNIT"
 systemctl daemon-reload
 systemctl enable --now "$UNIT"
+[[ $ROLE == clapper ]] && systemctl enable --now uploader-lane-x
 [[ $UNIT == nginx.service ]] && systemctl reload nginx                        # pick up the web site config
 step "Nightly backup (pi-backup.timer) -> /var/backups/pi-stack, copy sent to overseer"
 cp "$APP/systemd/pi-backup.service" "$APP/systemd/pi-backup.timer" /etc/systemd/system/

@@ -6,15 +6,22 @@ set -euo pipefail
 U="${SUDO_USER:-$(logname)}"
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 sudo -u "$U" git -C "$SRC" pull --ff-only
-rsync -a --exclude venv \
-  --exclude lanes/clapper/clapper_flow.json \
-  --exclude lanes/x/x_flow.json \
-  "$SRC/" /opt/uploader/
-if [[ ! -f /opt/uploader/lanes/x/x_flow.json && -f "$SRC/lanes/x/x_flow.json" ]]; then
-  mkdir -p /opt/uploader/lanes/x
-  cp "$SRC/lanes/x/x_flow.json" /opt/uploader/lanes/x/x_flow.json
-fi
+rsync -a --exclude venv --exclude lanes/clapper/clapper_flow.json "$SRC/" /opt/uploader/
 chown -R "$U:$U" /opt/uploader
+# X lane shares the clapper Pi and posts with Playwright, not the phone.
+if [[ "$(hostname)" == clapper ]]; then
+  /opt/uploader/venv/bin/pip install -q playwright
+  H="$(getent passwd "$U" | cut -d: -f6)"
+  if ! compgen -G "$H/.cache/ms-playwright/chromium-*" >/dev/null && [[ ! -x /usr/bin/chromium ]]; then
+    sudo -u "$U" /opt/uploader/venv/bin/playwright install chromium \
+      || { apt-get install -y chromium; }
+    /opt/uploader/venv/bin/playwright install-deps chromium || true
+  fi
+  if [[ -x /usr/bin/chromium ]] && ! compgen -G "$H/.cache/ms-playwright/chromium-*" >/dev/null; then
+    grep -q '^CHROMIUM_PATH=' /etc/uploader.env || echo 'CHROMIUM_PATH=/usr/bin/chromium' >> /etc/uploader.env
+  fi
+  command -v Xvfb >/dev/null || apt-get install -y xvfb x11vnc novnc python3-websockify
+fi
 # pick up new Python dependencies
 if systemctl is-enabled uploader-brain >/dev/null 2>&1; then
   /opt/uploader/venv/bin/pip install -q -r /opt/uploader/brain/requirements.txt
