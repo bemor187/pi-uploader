@@ -11,7 +11,7 @@ Once brain accepts the job, nothing else needs to stay on. Around it sit a stati
 | tiktok | Pi 4 4GB | Playwright Chromium → TikTok Studio web | `uploader-lane@tiktok` | 8100 |
 | insta | Pi 4 4GB | Playwright Chromium → instagram.com Reels | `uploader-lane@insta` | 8100 |
 | clapper | Pi 4 4GB | ADB → Clapper app on Pixel 3a | `uploader-lane@clapper` | 8100 |
-| clapper | Pi 4 4GB | ADB → X app on Pixel 3a | `uploader-lane-x` | 8101 |
+| clapper | Pi 4 4GB | ADB → X app on the same Pixel | `uploader-lane-x` | 8101 |
 | web | Pi 5 4GB | nginx static host: HTML games + files | `nginx` | 80 |
 | overseer | Pi 5 4GB | AI tasker (Ollama router) + cluster monitor/alerts | `overseer`, `ollama` | 8200 (11434 localhost only) |
 
@@ -89,7 +89,7 @@ The lane then runs a real browser inside a virtual display (xvfb).
 
 ### 3b. X lane (same Pixel, port 8101)
 
-The X lane reuses the same phone. After updating the clapper Pi:
+The X lane reuses the phone. After the clapper Pi has the new code:
 
 ```bash
 sed "s/__USER__/bemor/" /opt/uploader/systemd/uploader-lane-x.service | sudo tee /etc/systemd/system/uploader-lane-x.service
@@ -98,8 +98,13 @@ sudo systemctl enable --now uploader-lane-x
 curl -H "Authorization: Bearer $LANE_TOKEN" http://clapper:8101/check
 ```
 
-Calibrate the X screens the same way: `python -m lanes.x.dump_ui` and edit `lanes/x/x_flow.json`.
-See `lanes/x/README.md` for full details and example `curl` commands (text, image, reply).
+Calibrate the X screens the same way as Clapper. Step through compose, the photo picker, and a reply by hand, and on each screen run:
+
+```bash
+cd /opt/uploader && ./venv/bin/python -m lanes.x.dump_ui
+```
+
+Edit the matches in `lanes/x/x_flow.json`. `update.sh` keeps that file once it exists on the Pi, the same way it keeps `clapper_flow.json`. See `lanes/x/README.md`.
 
 ## 4. Submitting jobs (Grokbot / Claude Code)
 
@@ -118,13 +123,14 @@ curl -H "Authorization: Bearer $API_TOKEN" http://brain/status/a1b2c3d4e5f6
 curl -H "Authorization: Bearer $API_TOKEN" http://brain/jobs
 curl -X POST -H "Authorization: Bearer $API_TOKEN" http://brain/retry/a1b2c3d4e5f6
 
-# X examples (file optional for text-only; reply_to only for platform=x)
+# X: text only, image + text, or a reply. reply_to is only valid with platform=x.
 curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
   -F "caption=Hello from the stack" -F "platform=x"
 curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
   -F "file=@photo.jpg" -F "caption=Nice shot" -F "platform=x"
 curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
-  -F "caption=Agreed" -F "platform=x" -F "reply_to=https://x.com/user/status/123"
+  -F "caption=Agreed" -F "platform=x" \
+  -F "reply_to=https://x.com/user/status/1234567890"
 ```
 
 `http://brain` works for anything on your tailnet.
@@ -233,4 +239,99 @@ The address becomes `https://web.<tailnet>.ts.net/`, and the static site is then
 
 web and overseer are Pi 5 4GB (see the table at the top). tiktok, insta, and clapper are Pi 4 4GB. The spare is a Pi 4.
 
-Fleet SSH from overseer uses `~/.ssh/overseer_fleet` and OpenSSH on port 22.
+Fleet SSH from overseer uses `~/.ssh/overseer_fleet` and OpenSSH on port 22. Re-run `~/pi-uploader/scripts/setup-fleet-ssh.sh` as `bemor` on overseer if a Pi is rebuilt. Leave Tailscale SSH enabled until this works for brain, tiktok, insta, clapper, and web:
+
+```bash
+ssh -i ~/.ssh/overseer_fleet -o BatchMode=yes -o ConnectTimeout=5 bemor@<tailscale-ip> true
+```
+
+If that command says Tailscale SSH requires an additional check, the Tailscale IP is still intercepted and sshd is not seeing the key. Do not run `tailscale set --ssh=false` until the command succeeds.
+
+Once Tailscale SSH works from your phone, run `sudo ~/pi-uploader/scripts/harden-ssh.sh --tailscale` on each Pi.
+It turns off password SSH and closes port 22 on the LAN, so the only way in is Tailscale SSH under your tailnet login.
+If you'd rather use regular keys, put one in `~/.ssh/authorized_keys` and run it without `--tailscale`.
+setup.sh adds 2 GB of swap on the browser lanes when the OS uses dphys-swapfile. Newer Pi OS uses zram instead.
+
+## Check, update, recover
+
+**Check everything** (from any Pi, or from your phone's SSH app):
+```bash
+~/pi-uploader/scripts/check.sh          # every Pi's health + the latest backup from each
+sudo ~/pi-uploader/scripts/check.sh --deep   # also: are TikTok/Instagram still logged in, is the Pixel connected
+```
+It exits non-zero and prints FAIL lines when something's wrong. overseer also checks all of this every minute,
+and sends an ntfy alert when a Pi goes down or a Pi's backup is more than 36 hours old.
+
+**Update** (on each Pi, after changes are merged to `main`):
+```bash
+sudo ~/pi-uploader/scripts/update.sh
+```
+This pulls the code, installs any new Python dependencies, restarts the services, refreshes the backup timer, then runs `check.sh`.
+It keeps `/etc/uploader.env`, browser logins and the Clapper calibration. Re-running the bootstrap line also works.
+That path additionally upgrades the OS packages.
+
+**Backups** run on their own: each Pi runs `pi-backup.timer` nightly around 03:30 and keeps its last 7 in `/var/backups/pi-stack/`.
+It sends a copy to **overseer** with Taildrop. overseer files them under `/var/backups/pi-stack/<host>/` and keeps 14 per host.
+overseer's own backups go to **brain**. Run one now with `sudo ~/pi-uploader/scripts/backup.sh`.
+
+| Pi | What's backed up |
+|---|---|
+| all | `/etc/uploader.env` (tokens and settings) |
+| brain | job queue database |
+| tiktok, insta | browser profile, i.e. the platform login (caches skipped) |
+| clapper | calibrated `clapper_flow.json` and `x_flow.json`, the ADB key the Pixel trusts |
+| web | everything in `/srv/web` |
+| overseer | its database, the Ollama service settings |
+
+Taildrop must be allowed in the Tailscale admin console (it's on by default for personal tailnets), and all the Pis must be logged in as you.
+
+**Recover a Pi** (dead SD card, corruption, or swapping hardware):
+1. In the Tailscale admin console, **delete the old machine**. Otherwise the new one joins as `<host>-1`.
+2. Flash Raspberry Pi OS Lite 64-bit with Raspberry Pi Imager: **same hostname**, user `bemor`, SSH on.
+3. Run that Pi's bootstrap line (section 1). Any token it prints doesn't matter, because the restore puts the old ones back.
+4. Fetch its backup from overseer (for overseer itself, use brain):
+   ```bash
+   # on overseer:
+   ls /var/backups/pi-stack/<host>/
+   sudo tailscale file cp /var/backups/pi-stack/<host>/<newest>.tgz <host>:
+   # on the new Pi:
+   sudo tailscale file get ~/
+   sudo ~/pi-uploader/scripts/restore.sh ~/<host>-*.tgz
+   ```
+5. Run `~/pi-uploader/scripts/check.sh`. On clapper, accept the USB-debugging prompt on the Pixel if it asks again.
+   If TikTok or Instagram show `logged_in: false`, log in again through `/login` (section 2).
+
+If brain is restored, everything queued up to its last backup comes back. Jobs that were running are marked failed, so you can check them and use `/retry`.
+
+## Operations
+
+```bash
+sudo systemctl status uploader-brain            # or uploader-lane@tiktok, overseer, nginx (web)
+systemctl list-timers pi-backup                  # when the next backup runs
+journalctl -u pi-backup -n 20                    # last backup's output
+journalctl -u uploader-lane@insta -f             # live logs
+ls ~/uploader-work/debug/                         # failure screenshots (browser + phone)
+sudo nano /etc/uploader.env && sudo systemctl restart <unit>
+```
+Updating code: `git -C ~/pi-uploader pull && sudo ~/pi-uploader/scripts/update.sh` pulls the code and restarts the services.
+On web it reloads nginx. It doesn't upgrade system packages, and it keeps `/etc/uploader.env` and the Pi's Clapper steps. Re-running the bootstrap line also works, and it does a full upgrade.
+
+## Known limits
+- TikTok and Instagram change their web UIs. When a step breaks, the failure screenshot shows which one.
+  The selectors are near the top of each `lanes/*/app.py`.
+- Clapper's confirmation step is optional until calibrated, so before then "done" means the Post button was tapped.
+- The X lane posts text, an image plus text, or a reply. It does not post video. When X changes its screens, re-run `python -m lanes.x.dump_ui` and update `lanes/x/x_flow.json`.
+- Automated posting can trigger platform checks (captchas, "suspicious login"). Uploading at human-like rates helps.
+
+## Support my work 🙏
+
+I build pi-uploader and my other projects on my own, with spare time and old hardware. My biggest project, [DarkGarlic LLM](https://github.com/bemor187/garlic-llm/tree/darkgarlic) (a language model on a PS4's GPU), has a Stage 2 planned: bigger models across several PS4s. It is waiting on hardware I cannot afford yet. If this has been useful to you, anything helps, and I am truly grateful.
+
+**Hardware I am hoping for (used is perfect):** PS4 Pros, Dell PowerEdge servers (or similar rack servers), GPU compute or cloud credits, a gigabit network switch.
+
+**Money, any amount:**
+
+- Cash App: [$bemor187](https://cash.app/$bemor187)
+- PayPal: [kultivatedkustoms@gmail.com](https://www.paypal.com/donate/?business=kultivatedkustoms%40gmail.com&currency_code=USD)
+
+To donate hardware or compute, [open an issue](https://github.com/bemor187/pi-uploader/issues/new). A ⭐ or a share helps too. Thank you.

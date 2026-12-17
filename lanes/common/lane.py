@@ -50,16 +50,22 @@ def create_app(
             raise HTTPException(401, "bad or missing token")
 
     @app.post("/run", dependencies=[Depends(auth)])
-    async def run(job_id: str = Form(...), caption: str = Form(""), file: UploadFile = File(...)):
+    async def run(job_id: str = Form(...), caption: str = Form(""), file: UploadFile | None = File(None)):
         if lock.locked():
             raise HTTPException(409, "busy")
         async with lock:
-            ext = Path(file.filename or "v.mp4").suffix or ".mp4"
             safe_id = "".join(ch for ch in job_id if ch.isalnum() or ch in "-_")[:40] or "job"
-            video = WORK / f"{safe_id}{ext}"
-            with video.open("wb") as out:
-                shutil.copyfileobj(file.file, out, 1 << 20)
-            log.info("job %s: %d bytes, caption %d chars", safe_id, video.stat().st_size, len(caption))
+            # Text-only jobs (the X lane) omit the file. Other lanes still receive a video.
+            if file is None or not file.filename:
+                video = WORK / f"{safe_id}.txt"
+                video.write_bytes(b"")
+                log.info("job %s: text-only, caption %d chars", safe_id, len(caption))
+            else:
+                ext = Path(file.filename).suffix or ".mp4"
+                video = WORK / f"{safe_id}{ext}"
+                with video.open("wb") as out:
+                    shutil.copyfileobj(file.file, out, 1 << 20)
+                log.info("job %s: %d bytes, caption %d chars", safe_id, video.stat().st_size, len(caption))
             try:
                 result = await upload_fn(video, caption, safe_id)
             except LaneError as e:

@@ -39,7 +39,9 @@ LANES = {
     "clapper": os.environ.get("LANE_CLAPPER", "http://clapper:8100"),
     "x": os.environ.get("LANE_X", "http://clapper:8101"),
 }
-ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".webm", ".jpg", ".jpeg", ".png", ".webp", ".gif"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+ALLOWED_EXT = VIDEO_EXT | IMAGE_EXT
 REPLY_PREFIX = "__REPLYTO__:"
 
 # ---------------------------------------------------------------- database
@@ -155,7 +157,15 @@ async def notify(job_id: str):
 
 async def run_job(job: dict):
     jid, platform = job["id"], job["platform"]
-    media = Path(job["media_path"]) if job["media_path"] else None
+    media = None
+    if job["media_path"]:
+        media = Path(job["media_path"])
+        if not media.exists() or media.stat().st_size == 0:
+            await asyncio.to_thread(set_status, jid, "failed", "media file missing")
+            return
+    elif platform != "x":
+        await asyncio.to_thread(set_status, jid, "failed", "media file missing")
+        return
     url = LANES[platform].rstrip("/") + "/run"
     headers = {"Authorization": f"Bearer {LANE_TOKEN}"} if LANE_TOKEN else {}
     log.info("dispatching %s -> %s", jid, url)
@@ -163,14 +173,20 @@ async def run_job(job: dict):
         timeout = httpx.Timeout(LANE_TIMEOUT, connect=15)
         async with httpx.AsyncClient(timeout=timeout) as c:
             data = {"job_id": jid, "caption": job["caption"] or ""}
-            files = None
-            if media and media.exists() and media.stat().st_size > 0:
-                fh = media.open("rb")
-                files = {"file": (media.name, fh, "application/octet-stream")}
-            resp = await c.post(url, headers=headers, data=data, files=files)
-            if files:
-                fh.close()
+            if media:
+                # Keep video/mp4 for the browser lanes. Images go as bytes; the X lane uses the suffix.
+                mime = "video/mp4" if media.suffix.lower() in VIDEO_EXT else "application/octet-stream"
+                with media.open("rb") as fh:
+                    resp = await c.post(
+                        url,
+                        headers=headers,
+                        data=data,
+                        files={"file": (media.name, fh, mime)},
+                    )
+            else:
+                resp = await c.post(url, headers=headers, data=data)
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        # Lane never received the job: safe to retry with backoff.
         if job["attempts"] < MAX_CONNECT_ATTEMPTS:
             delay = min(600, 30 * 2 ** (job["attempts"] - 1))
             await asyncio.to_thread(
@@ -183,6 +199,7 @@ async def run_job(job: dict):
         await notify(jid)
         return
     except httpx.HTTPError as e:
+        # Upload may have happened (e.g. read timeout). Do not auto-retry.
         await asyncio.to_thread(
             set_status, jid, "failed", f"lane error after send ({type(e).__name__}: {e}); "
             "check the platform before retrying",
@@ -244,14 +261,18 @@ async def upload(
     bad = [p for p in platforms if p not in LANES]
     if not platforms or bad:
         raise HTTPException(400, f"platform must be one or more of {sorted(LANES)}")
-    if reply_to and "x" not in platforms:
+    if reply_to and platforms != ["x"]:
         raise HTTPException(400, "reply_to is only supported for platform=x")
 
     media_path = None
     if file and file.filename:
-        ext = Path(file.filename).suffix.lower() or ".mp4"
+        ext = Path(file.filename).suffix.lower()
         if ext not in ALLOWED_EXT:
             raise HTTPException(400, f"unsupported file type {ext}")
+        if ext in IMAGE_EXT and platforms != ["x"]:
+            raise HTTPException(400, "images are only supported for platform=x")
+        if ext in VIDEO_EXT and "x" in platforms:
+            raise HTTPException(400, "platform x accepts text or an image, not a video")
         tmp = MEDIA / f"incoming-{uuid.uuid4().hex}{ext}"
         with tmp.open("wb") as out:
             while chunk := await file.read(1 << 20):
@@ -260,8 +281,8 @@ async def upload(
             tmp.unlink()
             raise HTTPException(400, "empty file")
         media_path = str(tmp)
-    elif "x" not in platforms or not caption.strip():
-        raise HTTPException(400, "file required (or caption for text-only x posts)")
+    elif platforms != ["x"] or not caption.strip():
+        raise HTTPException(400, "file required (text-only posts are platform=x with a caption)")
 
     final_caption = caption
     if reply_to and "x" in platforms:

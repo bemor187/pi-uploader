@@ -39,7 +39,9 @@ tailscale status | sed -n 1,5p   # not head: SIGPIPE + pipefail would abort setu
 step "App code -> $APP"
 mkdir -p "$APP"
 # keep this Pi's calibrated Clapper steps on re-runs (the repo copy is only a first guess)
-KEEP_FLOW=(); [[ -f "$APP/lanes/clapper/clapper_flow.json" ]] && KEEP_FLOW=(--exclude lanes/clapper/clapper_flow.json)
+KEEP_FLOW=()
+[[ -f "$APP/lanes/clapper/clapper_flow.json" ]] && KEEP_FLOW+=(--exclude lanes/clapper/clapper_flow.json)
+[[ -f "$APP/lanes/x/x_flow.json" ]] && KEEP_FLOW+=(--exclude lanes/x/x_flow.json)
 rsync -a --delete --exclude venv "${KEEP_FLOW[@]}" "$SRC/" "$APP/"
 if [[ $ROLE != web ]]; then   # web runs no Python
   python3 -m venv "$APP/venv"

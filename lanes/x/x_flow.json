@@ -1,12 +1,21 @@
 {
-  "_comment": "X (Twitter) app flow for Pixel via ADB. Package usually com.twitter.android. Calibrate with dump_ui. Actions: tap, wait, type_text, hide_keyboard, key, sleep, attach_image. Match keys same as clapper.",
+  "_comment": "Starting guess for the X app on the Pixel (package com.twitter.android), not yet calibrated. On 2026-12-17 the phone was plugged into clapper in MIDI mode, so adb listed no device and dump_ui could not run. Walk compose and reply by hand and run: python -m lanes.x.dump_ui. steps is a new post. reply_steps runs after the lane opens the tweet URL. A step with \"when\": \"image\" is skipped for text-only posts. Match keys match the Clapper flow.",
   "steps": [
     {"label": "app loads", "action": "sleep", "seconds": 4},
     {"label": "dismiss permission", "action": "tap", "match": {"text_re": "^(Allow|While using the app|Only this time|OK)$"}, "optional": true, "timeout": 3},
-    {"label": "compose button", "action": "tap", "match": {"desc_re": "(Compose|New post|Tweet|Post)", "id_re": "compose|fab|new_tweet"}, "timeout": 15},
+    {"label": "compose button", "action": "tap", "match": {"desc_re": "(Compose|New post)"}, "timeout": 15},
     {"label": "type text", "action": "type_text"},
-    {"label": "attach image if present", "action": "attach_image", "optional": true},
+    {"label": "attach image if present", "action": "attach_image", "when": "image", "match": {"desc_re": "(photo|image|media|gallery)"}, "timeout": 12},
     {"label": "post button", "action": "tap", "match": {"text_re": "^(Post|Tweet)$", "enabled": true}, "timeout": 20},
-    {"label": "confirmation", "action": "wait", "match": {"any_re": "(posted|sent|your post|tweet)"}, "timeout": 30, "optional": true}
+    {"label": "confirmation", "action": "wait", "match": {"any_re": "(posted|sent|your post)"}, "timeout": 30, "optional": true}
+  ],
+  "reply_steps": [
+    {"label": "tweet loads", "action": "sleep", "seconds": 4},
+    {"label": "dismiss permission", "action": "tap", "match": {"text_re": "^(Allow|While using the app|Only this time|OK)$"}, "optional": true, "timeout": 3},
+    {"label": "reply button", "action": "tap", "match": {"desc_re": "^Reply"}, "timeout": 15},
+    {"label": "type text", "action": "type_text"},
+    {"label": "attach image if present", "action": "attach_image", "when": "image", "match": {"desc_re": "(photo|image|media|gallery)"}, "timeout": 12},
+    {"label": "post reply", "action": "tap", "match": {"text_re": "^(Reply|Post)$", "enabled": true}, "timeout": 20},
+    {"label": "confirmation", "action": "wait", "match": {"any_re": "(posted|sent|your reply)"}, "timeout": 30, "optional": true}
   ]
 }

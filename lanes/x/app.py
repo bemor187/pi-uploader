@@ -136,13 +136,20 @@ async def open_compose(reply_to: str | None = None):
     else:
         await shell(f"monkey -p {PACKAGE} -c android.intent.category.LAUNCHER 1", check=False)
 
-async def run_flow(text: str, has_image: bool):
+async def run_flow(text: str, has_image: bool, replying: bool):
     flow = json.loads(FLOW_FILE.read_text())
-    for i, step in enumerate(flow.get("steps", [])):
+    key = "reply_steps" if replying else "steps"
+    steps = flow.get(key) or []
+    if not steps:
+        raise LaneError(f"X flow has no {key}; calibrate with: python -m lanes.x.dump_ui")
+    for i, step in enumerate(steps):
         action = step["action"]
         timeout = step.get("timeout", 20)
         optional = step.get("optional", False)
         label = step.get("label", f"step {i}")
+        when = step.get("when")
+        if when == "image" and not has_image:
+            continue
         if action == "sleep":
             await asyncio.sleep(step.get("seconds", 1))
             continue
@@ -160,16 +167,11 @@ async def run_flow(text: str, has_image: bool):
         if action == "attach_image":
             if not has_image:
                 continue
-            node = await find({"desc_re": "(photo|image|media|gallery|attach)", "id_re": "media|gallery|attach"}, timeout)
-            if node:
-                await tap(node)
-                await asyncio.sleep(2)
-                newest = await find({"id_re": "thumbnail|check|select", "index": 0}, 10)
-                if newest:
-                    await tap(newest)
-                done = await find({"text_re": "^(Done|Add|Next)$"}, 8)
-                if done:
-                    await tap(done)
+            node = await find(step.get("match") or {}, timeout)
+            if node is None:
+                raise LaneError(f"X flow stuck at '{label}': image was not attached")
+            await tap(node)
+            await asyncio.sleep(step.get("after", 1.2))
             continue
         node = await find(step.get("match", {}), timeout)
         if node is None:
@@ -192,14 +194,17 @@ async def upload(media: Path, caption: str, job_id: str) -> dict:
         first, _, rest = text.partition("\n")
         reply_to = first[len(REPLY_PREFIX):].strip()
         text = rest
-    has_image = media.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif"} and media.stat().st_size > 100
+    size = media.stat().st_size
+    has_image = media.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif"} and size > 100
+    if size > 100 and not has_image:
+        raise LaneError("x lane only posts text or an image (jpg, png, webp, gif)")
     remote = None
     try:
         await ensure_device()
         if has_image:
             remote = await push_image(media, job_id)
         await open_compose(reply_to)
-        await run_flow(text, has_image)
+        await run_flow(text, has_image, bool(reply_to))
         return {"detail": "posted to X", "reply_to": reply_to or ""}
     except Exception:
         try:

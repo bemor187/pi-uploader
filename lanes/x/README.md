@@ -53,6 +53,6 @@ Walk the screens by hand and run:
 ```bash
 cd /opt/uploader && ./venv/bin/python -m lanes.x.dump_ui
 ```
-Then edit `lanes/x/x_flow.json` to match the resource-ids / text / content-desc you see.
+Then edit `lanes/x/x_flow.json`. New posts use `steps`. Replies use `reply_steps` (the lane opens the tweet first, then those steps tap Reply instead of Compose). A step with `"when": "image"` runs only when the job has a photo.
 
 Optional: install ADBKeyBoard on the phone for full emoji/unicode support.

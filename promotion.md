@@ -1,6 +1,16 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-12-06 (America/New_York).
+Last reviewed: 2026-12-17 (America/New_York).
+
+## 2026-12-17 — X lane on the clapper Pi
+
+**What's new:** Brain can queue a text post, an image plus text, or a reply for X. The lane is a FastAPI app on port 8101 on the clapper host and uses the same Pixel over ADB as Clapper.
+
+**How we got here:** The lane was added on `feat/x-uploader`. Review then restored README sections that commit had cut off, made text-only jobs reach the lane (the shared `/run` handler had required a file), and stopped image and reply jobs from being queued onto the video lanes. Replies open the tweet and follow `reply_steps` instead of tapping Compose.
+
+**Interesting facts:** `LANE_X` defaults to `http://clapper:8101`, so it does not take the Clapper lane's port 8100. On 2026-12-17 the Pixel was on USB in MIDI mode (`18d1:4eea`, audio and MIDI interfaces only). `adb devices` was empty, so `python -m lanes.x.dump_ui` could not read the X screens. `x_flow.json` is still a starting guess.
+
+**Hook:** The same phone that posts to Clapper can now take an X post from the brain queue, once its screen map is calibrated.
 
 ## 2026-12-06 — Cloud agents hold several chats, local agents stay at one
 
