@@ -1,0 +1,12 @@
+{
+  "_comment": "X (Twitter) app flow for Pixel via ADB. Package usually com.twitter.android. Calibrate with dump_ui. Actions: tap, wait, type_text, hide_keyboard, key, sleep, attach_image. Match keys same as clapper.",
+  "steps": [
+    {"label": "app loads", "action": "sleep", "seconds": 4},
+    {"label": "dismiss permission", "action": "tap", "match": {"text_re": "^(Allow|While using the app|Only this time|OK)$"}, "optional": true, "timeout": 3},
+    {"label": "compose button", "action": "tap", "match": {"desc_re": "(Compose|New post|Tweet|Post)", "id_re": "compose|fab|new_tweet"}, "timeout": 15},
+    {"label": "type text", "action": "type_text"},
+    {"label": "attach image if present", "action": "attach_image", "optional": true},
+    {"label": "post button", "action": "tap", "match": {"text_re": "^(Post|Tweet)$", "enabled": true}, "timeout": 20},
+    {"label": "confirmation", "action": "wait", "match": {"any_re": "(posted|sent|your post|tweet)"}, "timeout": 30, "optional": true}
+  ]
+}
