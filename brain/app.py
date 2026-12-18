@@ -1,7 +1,8 @@
 """brain: central upload API + SQLite job queue + per-lane dispatcher.
 
-POST /upload        multipart: file, caption, platform ("tiktok", "insta", "clapper",
-                    or a comma list like "tiktok,insta"), optional callback_url
+POST /upload        multipart: file (optional for text-only x), caption, platform
+                    ("tiktok", "insta", "clapper", "x", or comma list),
+                    optional reply_to (for x), optional callback_url
 GET  /status/{id}   job status
 GET  /jobs          recent jobs
 POST /retry/{id}    re-queue a failed job (media is kept on failure)
@@ -36,9 +37,12 @@ LANES = {
     "tiktok": os.environ.get("LANE_TIKTOK", "http://tiktok:8100"),
     "insta": os.environ.get("LANE_INSTA", "http://insta:8100"),
     "clapper": os.environ.get("LANE_CLAPPER", "http://clapper:8100"),
+    "x": os.environ.get("LANE_X", "http://clapper:8101"),
 }
-ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".webm"}
-
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+ALLOWED_EXT = VIDEO_EXT | IMAGE_EXT
+REPLY_PREFIX = "__REPLYTO__:"
 
 # ---------------------------------------------------------------- database
 def db() -> sqlite3.Connection:
@@ -46,7 +50,6 @@ def db() -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     return con
-
 
 def init_db():
     DATA.mkdir(parents=True, exist_ok=True)
@@ -56,12 +59,10 @@ def init_db():
             """CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY, platform TEXT NOT NULL, caption TEXT,
                 media_path TEXT, callback_url TEXT,
-                status TEXT NOT NULL,          -- queued|running|done|failed
+                status TEXT NOT NULL,
                 attempts INTEGER DEFAULT 0, not_before REAL DEFAULT 0,
                 detail TEXT, created REAL, updated REAL)"""
         )
-        # A job that was 'running' when brain died may or may not have posted.
-        # Never auto-repost: mark it failed so a human can check and /retry.
         con.execute(
             "UPDATE jobs SET status='failed', detail='interrupted by brain restart; "
             "check the platform before retrying', updated=? WHERE status='running'",
@@ -73,18 +74,15 @@ def init_db():
                 reason TEXT, updated REAL)"""
         )
 
-
 def row_to_dict(r: sqlite3.Row) -> dict:
     d = dict(r)
     d.pop("media_path", None)
     return d
 
-
 def is_paused(platform: str) -> bool:
     with db() as con:
         row = con.execute("SELECT paused FROM lane_pause WHERE platform=?", (platform,)).fetchone()
     return bool(row and row["paused"])
-
 
 def pause_snapshot() -> dict:
     with db() as con:
@@ -95,9 +93,7 @@ def pause_snapshot() -> dict:
         known.setdefault(name, {"paused": False, "reason": "", "updated": None})
     return known
 
-
 def consider_pause(platform: str):
-    """Pause the lane after two flow-step failures in a row. A success clears the streak."""
     with db() as con:
         rows = con.execute(
             "SELECT id, status, detail FROM jobs WHERE platform=? AND status IN ('done', 'failed') "
@@ -115,7 +111,6 @@ def consider_pause(platform: str):
             (platform, 1, reason, time.time()),
         )
     log.warning("paused %s after repeated flow failures", platform)
-
 
 def claim_next(platform: str):
     if is_paused(platform):
@@ -138,7 +133,6 @@ def claim_next(platform: str):
     finally:
         con.close()
 
-
 def set_status(job_id: str, status: str, detail: str = "", not_before: float = 0):
     with db() as con:
         con.execute(
@@ -146,11 +140,9 @@ def set_status(job_id: str, status: str, detail: str = "", not_before: float = 0
             (status, detail[:4000], not_before, time.time(), job_id),
         )
 
-
 def get_job(job_id: str):
     with db() as con:
         return con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-
 
 # ---------------------------------------------------------------- dispatcher
 async def notify(job_id: str):
@@ -160,14 +152,18 @@ async def notify(job_id: str):
     try:
         async with httpx.AsyncClient(timeout=15) as c:
             await c.post(r["callback_url"], json=row_to_dict(r))
-    except Exception as e:  # webhook failures never affect the job
+    except Exception as e:
         log.warning("webhook for %s failed: %s", job_id, e)
-
 
 async def run_job(job: dict):
     jid, platform = job["id"], job["platform"]
-    media = Path(job["media_path"])
-    if not media.exists():
+    media = None
+    if job["media_path"]:
+        media = Path(job["media_path"])
+        if not media.exists() or media.stat().st_size == 0:
+            await asyncio.to_thread(set_status, jid, "failed", "media file missing")
+            return
+    elif platform != "x":
         await asyncio.to_thread(set_status, jid, "failed", "media file missing")
         return
     url = LANES[platform].rstrip("/") + "/run"
@@ -176,13 +172,19 @@ async def run_job(job: dict):
     try:
         timeout = httpx.Timeout(LANE_TIMEOUT, connect=15)
         async with httpx.AsyncClient(timeout=timeout) as c:
-            with media.open("rb") as fh:
-                resp = await c.post(
-                    url,
-                    headers=headers,
-                    data={"job_id": jid, "caption": job["caption"] or ""},
-                    files={"file": (media.name, fh, "video/mp4")},
-                )
+            data = {"job_id": jid, "caption": job["caption"] or ""}
+            if media:
+                # Keep video/mp4 for the browser lanes. Images go as bytes; the X lane uses the suffix.
+                mime = "video/mp4" if media.suffix.lower() in VIDEO_EXT else "application/octet-stream"
+                with media.open("rb") as fh:
+                    resp = await c.post(
+                        url,
+                        headers=headers,
+                        data=data,
+                        files={"file": (media.name, fh, mime)},
+                    )
+            else:
+                resp = await c.post(url, headers=headers, data=data)
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         # Lane never received the job: safe to retry with backoff.
         if job["attempts"] < MAX_CONNECT_ATTEMPTS:
@@ -205,18 +207,18 @@ async def run_job(job: dict):
         await notify(jid)
         return
 
-    if resp.status_code == 409:  # lane busy (shouldn't happen with one worker per lane)
+    if resp.status_code == 409:
         await asyncio.to_thread(set_status, jid, "queued", "lane busy", time.time() + 30)
         return
     if resp.status_code == 200:
         await asyncio.to_thread(set_status, jid, "done", resp.text)
-        media.unlink(missing_ok=True)
+        if media:
+            media.unlink(missing_ok=True)
     else:
         detail = f"HTTP {resp.status_code}: {resp.text}"
         await asyncio.to_thread(set_status, jid, "failed", detail)
         await asyncio.to_thread(consider_pause, platform)
     await notify(jid)
-
 
 async def lane_worker(platform: str):
     while True:
@@ -232,7 +234,6 @@ async def lane_worker(platform: str):
             log.exception("worker %s crashed; continuing", platform)
             await asyncio.sleep(5)
 
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
@@ -241,57 +242,73 @@ async def lifespan(app: FastAPI):
     for t in tasks:
         t.cancel()
 
-
 app = FastAPI(title="brain uploader", lifespan=lifespan)
-
 
 def auth(authorization: str = Header(default="")):
     if API_TOKEN and authorization != f"Bearer {API_TOKEN}":
         raise HTTPException(401, "bad or missing token")
 
-
 # ---------------------------------------------------------------- endpoints
 @app.post("/upload", dependencies=[Depends(auth)])
 async def upload(
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(None),
     caption: str = Form(""),
     platform: str = Form(...),
+    reply_to: str = Form(""),
     callback_url: str = Form(""),
 ):
     platforms = [p.strip().lower() for p in platform.split(",") if p.strip()]
     bad = [p for p in platforms if p not in LANES]
     if not platforms or bad:
         raise HTTPException(400, f"platform must be one or more of {sorted(LANES)}")
-    ext = Path(file.filename or "video.mp4").suffix.lower() or ".mp4"
-    if ext not in ALLOWED_EXT:
-        raise HTTPException(400, f"unsupported file type {ext}")
+    if reply_to and platforms != ["x"]:
+        raise HTTPException(400, "reply_to is only supported for platform=x")
 
-    tmp = MEDIA / f"incoming-{uuid.uuid4().hex}{ext}"
-    with tmp.open("wb") as out:
-        while chunk := await file.read(1 << 20):
-            out.write(chunk)
-    if tmp.stat().st_size == 0:
-        tmp.unlink()
-        raise HTTPException(400, "empty file")
+    media_path = None
+    if file and file.filename:
+        ext = Path(file.filename).suffix.lower()
+        if ext not in ALLOWED_EXT:
+            raise HTTPException(400, f"unsupported file type {ext}")
+        if ext in IMAGE_EXT and platforms != ["x"]:
+            raise HTTPException(400, "images are only supported for platform=x")
+        if ext in VIDEO_EXT and "x" in platforms:
+            raise HTTPException(400, "platform x accepts text or an image, not a video")
+        tmp = MEDIA / f"incoming-{uuid.uuid4().hex}{ext}"
+        with tmp.open("wb") as out:
+            while chunk := await file.read(1 << 20):
+                out.write(chunk)
+        if tmp.stat().st_size == 0:
+            tmp.unlink()
+            raise HTTPException(400, "empty file")
+        media_path = str(tmp)
+    elif platforms != ["x"] or not caption.strip():
+        raise HTTPException(400, "file required (text-only posts are platform=x with a caption)")
+
+    final_caption = caption
+    if reply_to and "x" in platforms:
+        final_caption = f"{REPLY_PREFIX}{reply_to}\n{caption}"
 
     now, ids = time.time(), []
     with db() as con:
         for p in platforms:
             jid = uuid.uuid4().hex[:12]
-            dest = MEDIA / f"{jid}{ext}"
-            shutil.copyfile(tmp, dest)
+            dest = None
+            if media_path:
+                ext = Path(media_path).suffix
+                dest = str(MEDIA / f"{jid}{ext}")
+                shutil.copyfile(media_path, dest)
             con.execute(
                 "INSERT INTO jobs (id, platform, caption, media_path, callback_url, status, "
                 "created, updated) VALUES (?,?,?,?,?, 'queued', ?, ?)",
-                (jid, p, caption, str(dest), callback_url or None, now, now),
+                (jid, p, final_caption if p == "x" else caption, dest, callback_url or None, now, now),
             )
             ids.append({"job_id": jid, "platform": p})
-    tmp.unlink()
+    if media_path:
+        Path(media_path).unlink(missing_ok=True)
     out = {"jobs": ids}
     if len(ids) == 1:
         out["job_id"] = ids[0]["job_id"]
     return out
-
 
 @app.get("/status/{job_id}", dependencies=[Depends(auth)])
 async def status(job_id: str):
@@ -299,7 +316,6 @@ async def status(job_id: str):
     if not r:
         raise HTTPException(404, "no such job")
     return row_to_dict(r)
-
 
 @app.get("/jobs", dependencies=[Depends(auth)])
 async def jobs(limit: int = 50):
@@ -309,7 +325,6 @@ async def jobs(limit: int = 50):
         ).fetchall()
     return [row_to_dict(r) for r in rows]
 
-
 @app.post("/retry/{job_id}", dependencies=[Depends(auth)])
 async def retry(job_id: str):
     r = await asyncio.to_thread(get_job, job_id)
@@ -317,7 +332,7 @@ async def retry(job_id: str):
         raise HTTPException(404, "no such job")
     if r["status"] != "failed":
         raise HTTPException(409, f"job is {r['status']}, only failed jobs can be retried")
-    if not Path(r["media_path"]).exists():
+    if r["media_path"] and not Path(r["media_path"]).exists():
         raise HTTPException(410, "media no longer on disk; re-upload instead")
     with db() as con:
         con.execute(
@@ -327,11 +342,9 @@ async def retry(job_id: str):
         )
     return {"job_id": job_id, "status": "queued"}
 
-
 @app.get("/lanes", dependencies=[Depends(auth)])
 async def lanes():
     return await asyncio.to_thread(pause_snapshot)
-
 
 @app.post("/lanes/{platform}/pause", dependencies=[Depends(auth)])
 async def pause_lane(platform: str):
@@ -345,7 +358,6 @@ async def pause_lane(platform: str):
         )
     return {"platform": platform, "paused": True}
 
-
 @app.post("/lanes/{platform}/resume", dependencies=[Depends(auth)])
 async def resume_lane(platform: str):
     if platform not in LANES:
@@ -357,7 +369,6 @@ async def resume_lane(platform: str):
             (platform, 0, "", time.time()),
         )
     return {"platform": platform, "paused": False}
-
 
 @app.get("/health")
 async def health():

@@ -1,6 +1,26 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-12-06 (America/New_York).
+Last reviewed: 2026-12-17 (America/New_York).
+
+## 2026-12-17 — X posts from Chromium, not the phone
+
+**What's new:** The X lane uses Playwright on the clapper Pi, the same way TikTok and Instagram post. Text, an image plus text, and replies go through x.com. The Pixel stays on the Clapper app.
+
+**How we got here:** The first cut drove the X Android app over ADB and needed `dump_ui` on the phone. The Pixel was in MIDI mode, so adb listed no device. X's website already has a composer, a file input, and a reply box, so the lane was rewritten onto the shared browser helper.
+
+**Interesting facts:** It still listens on port 8101. Login is `python scripts/export-login.py x`, which sends the session to clapper. A post is confirmed by X's `CreateTweet` response, or by the "Your post was sent" toast.
+
+**Hook:** X posts from the Pi now, and the phone is only for Clapper.
+
+## 2026-12-17 — X lane on the clapper Pi
+
+**What's new:** Brain can queue a text post, an image plus text, or a reply for X. The lane is a FastAPI app on port 8101 on the clapper host and uses the same Pixel over ADB as Clapper.
+
+**How we got here:** The lane was added on `feat/x-uploader`. Review then restored README sections that commit had cut off, made text-only jobs reach the lane (the shared `/run` handler had required a file), and stopped image and reply jobs from being queued onto the video lanes. Replies open the tweet and follow `reply_steps` instead of tapping Compose.
+
+**Interesting facts:** `LANE_X` defaults to `http://clapper:8101`, so it does not take the Clapper lane's port 8100. On 2026-12-17 the Pixel was on USB in MIDI mode (`18d1:4eea`, audio and MIDI interfaces only). `adb devices` was empty, so `python -m lanes.x.dump_ui` could not read the X screens. `x_flow.json` is still a starting guess.
+
+**Hook:** The same phone that posts to Clapper can now take an X post from the brain queue, once its screen map is calibrated.
 
 ## 2026-12-06 — Cloud agents hold several chats, local agents stay at one
 

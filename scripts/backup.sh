@@ -32,7 +32,9 @@ case "$HOST" in
     # browser profile = the login session; skip caches
     add "${H#/}/uploader-profiles" "${H#/}/uploader-state" ;;
   clapper)
-    add opt/uploader/lanes/clapper/clapper_flow.json "${H#/}/.android/adbkey" "${H#/}/.android/adbkey.pub" ;;
+    add opt/uploader/lanes/clapper/clapper_flow.json \
+      "${H#/}/.android/adbkey" "${H#/}/.android/adbkey.pub" \
+      "${H#/}/uploader-profiles" "${H#/}/uploader-state" ;;
   web)
     add srv/web ;;
   overseer)

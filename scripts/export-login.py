@@ -14,6 +14,7 @@ One-time setup on the PC (Windows: run in PowerShell; Tailscale must be on):
 Use:
     python scripts/export-login.py insta          # log in, then press Enter in this window
     python scripts/export-login.py tiktok
+    python scripts/export-login.py x              # sends the session to clapper, port 8101
     python scripts/export-login.py insta --no-send   # just write insta-state.json locally
 
 Re-run whenever the lane reports logged_in: false.
@@ -28,7 +29,11 @@ from playwright.sync_api import sync_playwright
 LOGIN_URLS = {
     "insta": "https://www.instagram.com/accounts/login/",
     "tiktok": "https://www.tiktok.com/login",
+    "x": "https://x.com/i/flow/login",
 }
+# X runs on the clapper Pi, port 8101. The other lanes use a Pi named after the platform.
+LANE_HOST = {"x": "clapper"}
+LANE_PORT = {"x": 8101}
 # Same identity the lanes use (lanes/common/browser.py), so the session looks continuous.
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -63,12 +68,14 @@ def main():
     if a.no_send:
         return
 
-    host = f"{a.user}@{a.host or a.platform}"
+    lane_host = a.host or LANE_HOST.get(a.platform, a.platform)
+    port = LANE_PORT.get(a.platform, 8100)
+    host = f"{a.user}@{lane_host}"
     subprocess.run(["ssh", host, "mkdir -p ~/uploader-state"], check=True)
     subprocess.run(["scp", str(out), f"{host}:uploader-state/{a.platform}-state.json"], check=True)
     out.unlink()  # don't leave a live session file lying around on the PC
     print(f"Sent to {host}:~/uploader-state/. It's imported on the lane's next job.")
-    print(f"Check it: ./scripts/goals.sh G6   (or curl -H 'Authorization: Bearer $LANE_TOKEN' http://{a.host or a.platform}:8100/check)")
+    print(f"Check it: curl -H 'Authorization: Bearer $LANE_TOKEN' http://{lane_host}:{port}/check")
 
 
 if __name__ == "__main__":

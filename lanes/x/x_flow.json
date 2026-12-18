@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "steps": [
+    {"id": "logged_in", "action": "read", "selector": "[data-testid=\"SideNav_NewTweet_Button\"], [data-testid=\"tweetTextarea_0\"]"},
+    {"id": "composer", "action": "fill_caption", "selector": "div[data-testid=\"tweetTextarea_0\"]"},
+    {"id": "file_input", "action": "set_file", "selector": "input[data-testid=\"fileInput\"]"},
+    {"id": "attachments", "action": "wait", "selector": "div[data-testid=\"attachments\"]"},
+    {"id": "post", "action": "post", "selector": "button[data-testid=\"tweetButton\"], button[data-testid=\"tweetButtonInline\"]", "name": "Post", "final": true}
+  ]
+}
