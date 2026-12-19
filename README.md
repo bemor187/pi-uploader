@@ -204,12 +204,13 @@ nginx serves `/srv/web` (owned by your Pi user) on port 80, tailnet only. `scrip
 | `/srv/web/dash/` | `http://web/dash/`: every Pi up/down, temp, disk, memory, units, lane logins, overseer targets |
 | `/srv/web/queue/` | `http://web/queue/`: brain's jobs, with failures and filters (read-only) |
 | `/srv/web/pulse/` | `http://web/pulse/`: fleet heartbeat, per-Pi vitals, uploads, and delegation savings. Add `?demo=1` for labelled sample data. Savings numbers wait on `GET /api/overseer/savings`. |
-| `/srv/web/tdt/` | `http://web/tdt/`: Top Down Takeover playable demo |
+| `/srv/web/top-down-takeover/` | `http://web/top-down-takeover/demo/`: Top-Down Takeover, deployed by that repo's `tools/deploy-web.sh` (`/tdt/` redirects here) |
+| `/srv/web/fast-n-furriest/` | `http://web/fast-n-furriest/`: Fast N Furriest, deployed by that repo |
 | `/srv/web/games/<name>/index.html` | `http://web/games/<name>/` |
 | `/srv/web/files/` | `http://web/files/` (directory listing) |
 | — | `http://web/health` (for overseer) |
 
-The hub-owned folders (`assets/ dash/ queue/ pulse/ tdt/ hub/`) are replaced on every deploy; `games/`, `files/` and anything else you add are never touched.
+The hub-owned folders (`assets/ dash/ queue/ pulse/ hub/`) are replaced on every deploy; `games/`, `files/` and anything else you add are never touched.
 
 **Dashboard data.** The browser only talks to web. nginx proxies fixed, GET-only paths (`/api/brain/health`, `/api/brain/jobs`, `/api/lane/<lane>/health`, `/api/overseer/health`, `/api/overseer/fleet`) over MagicDNS, so there's no CORS and no token in the browser or the repo.
 Without tokens the hub still works from the `/health` endpoints (overseer's `/health` carries login status and per-host summaries). To unlock more, add any of these to `/etc/uploader.env` **on web**, then `sudo ~/pi-uploader/scripts/update.sh`:
@@ -226,7 +227,7 @@ Funnel requests (`Tailscale-Funnel-Request` header) get 403 on `/api/` and `/hub
 
 Copy things over from any tailnet machine: `rsync -av mygame/ bemor@web:/srv/web/games/mygame/`.
 Games get `Cross-Origin-Opener/Embedder-Policy` headers, so threaded Godot/Unity web exports work, and `.wasm` is served as `application/wasm`.
-To update the TDT demo, replace `web/site/tdt/demo/index.html` (its `PLAY-THIS.html`) and the `art/` + `audio/` folders it loads (paths are `../art/...` relative to `demo/`).
+Top-Down Takeover and Fast N Furriest deploy themselves into `/srv/web/top-down-takeover/` and `/srv/web/fast-n-furriest/` from their own repos; web-hub.sh never touches those folders. `web/site/tdt/` is the old bundled demo and is no longer installed.
 To share games publicly, enable HTTPS + Funnel for `web` in the Tailscale admin console and re-run with `FUNNEL=1`.
 The address becomes `https://web.<tailnet>.ts.net/`, and the static site is then public, files included (the dashboard APIs stay tailnet-only).
 
