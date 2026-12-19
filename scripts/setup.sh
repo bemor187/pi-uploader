@@ -138,7 +138,7 @@ case "$ROLE" in
     step "web: nginx static host (HTML games + files)"
     apt-get install -y nginx
     mkdir -p /srv/web/games /srv/web/files
-    # PI//GRID hub (landing, /dash/, /queue/, /tdt/) + nginx token includes + hive feed; idempotent
+    # PI//GRID hub (landing, /dash/, /queue/, /pulse/) + nginx token includes + hive feed; idempotent
     RUN_USER="$RUN_USER" "$APP/scripts/web-hub.sh"
     grep -q 'application/wasm' /etc/nginx/mime.types || \
       sed -i 's|^}|    application/wasm                      wasm;\n}|' /etc/nginx/mime.types
@@ -231,6 +231,6 @@ if [[ $ROLE == web ]]; then
   curl -fsS http://127.0.0.1/health >/dev/null && echo "web /health: OK" || echo "web /health: NOT responding (journalctl -u nginx)"
   echo "Put games in /srv/web/games/<name>/ and files in /srv/web/files/, e.g. from another tailnet machine:"
   echo "  rsync -av mygame/ $RUN_USER@web:/srv/web/games/mygame/"
-  echo "Browse: http://web/  (cluster: /dash/, queue: /queue/, game: /tdt/)"
+  echo "Browse: http://web/  (cluster: /dash/, queue: /queue/, games: /top-down-takeover/demo/ and /fast-n-furriest/)"
   echo "Dashboard tokens (optional) go in $ENVF on web: API_TOKEN=<brain's>, TASK_TOKEN=<overseer's>, HIVE_TOKEN=<read-only GitHub token>; then: sudo ~/pi-uploader/scripts/update.sh"
 fi

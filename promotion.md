@@ -1,6 +1,16 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-12-17 (America/New_York).
+Last reviewed: 2026-12-19 (America/New_York).
+
+## 2026-12-19 — The hub links both games, and a redeploy keeps it that way
+
+**What's new:** The PI//GRID home, cluster and queue pages link Top-Down Takeover at `/top-down-takeover/demo/` and Fast N Furriest at `/fast-n-furriest/`. The home page has a PLAY NOW tile for each game. Old `/tdt/` bookmarks redirect to the live Top-Down Takeover build.
+
+**How we got here:** On 2026-12-17 the live pages on web were fixed by hand, but `web-hub.sh` copies the repo's pages over them on every `update.sh`, and those still pointed at a stale bundled copy in `/tdt/`. The same link changes now live in the repo. `update.sh` also copies `nginx-web.conf` over web's site config, which would have dropped the hand-added rule that serves the game's `PLAY-THIS.html`, so that rule is in the repo too.
+
+**Interesting facts:** Each game deploys itself from its own repo into its own folder under `/srv/web`, and the hub script never touches those folders. The change was checked with `nginx -t` and curl on a local copy, not on web yet.
+
+**Hook:** Both games are one tap from the Pi dashboard, and redeploying the hub no longer breaks the links.
 
 ## 2026-12-17 — X posts from Chromium, not the phone
 

@@ -49,8 +49,10 @@ if [[ ${1:-} == --hive ]]; then hive; exit 0; fi
 
 echo "==> web hub: site -> $WEB"
 mkdir -p "$WEB/games" "$WEB/files" "$WEB/hub"
-# hub-owned folders are replaced wholesale; games/, files/ and anything else you add are never touched
-for d in assets dash queue pulse tdt; do
+# hub-owned folders are replaced wholesale; games/, files/ and anything else you add are never touched.
+# The games deploy themselves (Top-Down Takeover -> /srv/web/top-down-takeover, Fast N Furriest ->
+# /srv/web/fast-n-furriest), so the old bundled tdt/ copy is no longer installed; nginx sends /tdt/ to the live build.
+for d in assets dash queue pulse; do
   rm -rf "$WEB/.$d.new"; cp -a "$APP/web/site/$d" "$WEB/.$d.new"
   rm -rf "$WEB/$d"; mv "$WEB/.$d.new" "$WEB/$d"
 done
@@ -58,7 +60,7 @@ done
 if [[ ! -f $WEB/index.html ]] || grep -q -e 'pi-web-hub' -e "setup.sh only writes it when it's missing" "$WEB/index.html"; then
   cp "$APP/web/site/index.html" "$WEB/index.html"
 else
-  echo "keeping your custom $WEB/index.html (the hub is still at /dash/, /queue/, /pulse/ and /tdt/)"
+  echo "keeping your custom $WEB/index.html (the hub is still at /dash/, /queue/ and /pulse/)"
 fi
 chown -R "$RUN_USER:$RUN_USER" "$WEB"
 
