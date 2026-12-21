@@ -34,24 +34,39 @@ If X blocks headless Chromium, set `HEADLESS=0` in `/etc/uploader.env` and put `
 `lanes/x/x_flow.json` holds the composer, file input, attachment preview, and Post button. The defaults are X's `data-testid` hooks (`tweetTextarea_0`, `fileInput`, `tweetButton`). When a step breaks, the screenshot is in `~/uploader-work/debug/`.
 
 ## Submitting jobs from brain
+Send `caption` and `reply_to` with `--form-string`. With `-F`, curl reads a value that starts with `@` as a file name (and `<` as a file to read), so a caption like `@someone here you go` fails or sends the wrong text. Only the file field uses `-F "file=@..."`.
+
 ```bash
 # text only
 curl -X POST http://brain/upload \
   -H "Authorization: Bearer $API_TOKEN" \
-  -F "caption=Hello from the stack" \
-  -F "platform=x"
+  --form-string "caption=@someone here's the thread you asked for" \
+  --form-string "platform=x"
 
 # image + text
 curl -X POST http://brain/upload \
   -H "Authorization: Bearer $API_TOKEN" \
   -F "file=@photo.jpg" \
-  -F "caption=Nice shot" \
-  -F "platform=x"
+  --form-string "caption=Nice shot" \
+  --form-string "platform=x"
 
 # reply
 curl -X POST http://brain/upload \
   -H "Authorization: Bearer $API_TOKEN" \
-  -F "caption=Agreed" \
-  -F "platform=x" \
-  -F "reply_to=https://x.com/user/status/1234567890"
+  --form-string "caption=Agreed" \
+  --form-string "platform=x" \
+  --form-string "reply_to=https://x.com/user/status/1234567890"
 ```
+
+## Caption length
+Brain rejects an X caption over `X_MAX_CHARS` (default 280) with a 400 at `/upload`, before anything is queued. The count follows X's rules closely but not exactly: every link counts 23, most CJK characters and emoji count 2. Set `X_MAX_CHARS` higher in `/etc/uploader.env` on brain and clapper if the account allows longer posts, or `0` to turn the check off. The lane runs the same check, so a too-long caption never fails as a flow error and never pauses the X lane.
+
+## Reply chains (carousels)
+When an X job is done, `GET /status/<job_id>` has `post_id` and `post_url` for the post it created. Send that `post_url` as `reply_to` for the next post in the chain, once the previous job is `done`:
+
+```bash
+curl -s -H "Authorization: Bearer $API_TOKEN" http://brain/status/$JOB | jq -r .post_url
+# -> https://x.com/<handle>/status/<id>
+```
+
+The lane reads the id from X's own reply to the Post click, and falls back to the link in the "Your post was sent" toast. If neither has it, the job is still `done`, `post_id` is `null`, and the lane's response in `detail` carries a `warning`; find the post on the profile before you chain the next one.

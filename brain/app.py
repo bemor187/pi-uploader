@@ -3,7 +3,8 @@
 POST /upload        multipart: file (optional for text-only x), caption, platform
                     ("tiktok", "insta", "clapper", "x", or comma list),
                     optional reply_to (for x), optional callback_url
-GET  /status/{id}   job status
+GET  /status/{id}   job status; a done X job also has post_id and post_url,
+                    which the next post in a chain can send as reply_to
 GET  /jobs          recent jobs
 POST /retry/{id}    re-queue a failed job (media is kept on failure)
 GET  /health        brain + lane reachability
@@ -22,6 +23,7 @@ import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 
 from brain.pause import should_pause
+from lanes.common.xtext import caption_error, post_fields
 
 log = logging.getLogger("brain")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -77,6 +79,10 @@ def init_db():
 def row_to_dict(r: sqlite3.Row) -> dict:
     d = dict(r)
     d.pop("media_path", None)
+    if d.get("platform") == "x":
+        fields = post_fields(d.get("detail") or "") if d.get("status") == "done" else {}
+        d["post_id"] = fields.get("post_id")
+        d["post_url"] = fields.get("post_url")
     return d
 
 def is_paused(platform: str) -> bool:
@@ -263,6 +269,12 @@ async def upload(
         raise HTTPException(400, f"platform must be one or more of {sorted(LANES)}")
     if reply_to and platforms != ["x"]:
         raise HTTPException(400, "reply_to is only supported for platform=x")
+    if "x" in platforms:
+        # Checked before anything is saved or queued. X keeps Post disabled for an
+        # over-long caption, and that late failure would count toward pausing the lane.
+        too_long = caption_error(caption)
+        if too_long:
+            raise HTTPException(400, too_long)
 
     media_path = None
     if file and file.filename:
