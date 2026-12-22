@@ -4,8 +4,10 @@ FastAPI lane that posts to X through x.com with Playwright Chromium. It runs on 
 
 ## What it supports
 - Text posts
-- Text + image posts (jpg, png, webp, gif)
+- Text + up to 4 images in one post (jpg, png, webp; a GIF goes on its own)
 - Replies to a status id or an `x.com` / `twitter.com` status URL
+- Quote posts of a status id or status URL
+- A read-only look at a post's view count and replies (`GET /x/replies` on brain)
 
 Video is rejected.
 
@@ -50,13 +52,63 @@ curl -X POST http://brain/upload \
   --form-string "caption=Nice shot" \
   --form-string "platform=x"
 
+# carousel: up to 4 images in one post, in the order given
+curl -X POST http://brain/upload \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -F "file=@slide-1.png" -F "file=@slide-2.png" -F "file=@slide-3.png" -F "file=@slide-4.png" \
+  --form-string "caption=4 lessons from 15 years of crunch" \
+  --form-string "platform=x"
+
 # reply
 curl -X POST http://brain/upload \
   -H "Authorization: Bearer $API_TOKEN" \
   --form-string "caption=Agreed" \
   --form-string "platform=x" \
   --form-string "reply_to=https://x.com/user/status/1234567890"
+
+# quote post (send reply_to or quote, not both)
+curl -X POST http://brain/upload \
+  -H "Authorization: Bearer $API_TOKEN" \
+  --form-string "caption=136 views in a day. Scoreboard below" \
+  --form-string "platform=x" \
+  --form-string "quote=https://x.com/user/status/1234567890"
 ```
+
+Brain checks `reply_to` and `quote` at `/upload` and answers 400 if either isn't a status id or an `x.com` / `twitter.com` status URL.
+
+## Several images
+Repeat `file` (or `media_url`, below) up to 4 times. X shows them in the order sent. A GIF must be the only image. A carousel of 5 or more slides goes out as a first post with 4 images and a reply with the rest (send the first job's `post_url` as the reply's `reply_to`).
+
+## Quote posts
+The lane opens the post, presses its Repost button to open the menu, and picks **Quote**. It never presses Repost itself. Every later step stays inside the quote dialog, so the post can't go out as a plain reply. After posting it checks that X's request carried the quoted post; if it can't see that, the job is still `done` and `detail` has a `warning`. Selectors are the `quote_open`, `quote_item` and `dialog` steps in `x_flow.json`.
+
+## Media from another machine (`media_url`)
+Instead of uploading the file, send `media_url` (repeatable, up to 4 for X). Brain downloads it itself. It's off until you list hosts in `/etc/uploader.env` on brain:
+
+```bash
+MEDIA_URL_HOSTS=web,m3        # exact host names, comma separated
+MEDIA_URL_MAX_MB=25           # per file
+```
+
+Brain only fetches `http`/`https` URLs on those hosts, never follows a redirect, checks the type the server sends (`image/*` or `video/*`) and the size, and answers 400 or 413 before anything is queued. Send `file` or `media_url`, not both.
+
+```bash
+curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
+  --form-string "media_url=http://web/files/crunch-1.png" \
+  --form-string "media_url=http://web/files/crunch-2.png" \
+  --form-string "caption=Crunch, in two slides" --form-string "platform=x"
+```
+
+## Reading replies and views (read-only)
+```bash
+curl -s -H "Authorization: Bearer $API_TOKEN" \
+  "http://brain/x/replies?status=https://x.com/user/status/1234567890&limit=50"
+```
+
+It answers with the post's `views`, `reply_count`, `like_count`, `repost_count`, `quote_count`, and `replies` (`status_id`, `handle`, `text`, `created_at`, `url`). A reply's `url` works as `reply_to`. The lane opens the post in its logged-in browser, reads the data X's own page loads and scrolls; it never clicks, types or posts. Replies X hides behind "Show more replies" are not read. It answers 409 while the lane is posting.
+
+## Brain and lane versions
+The lane lists what it can do in `/health` (`features`). Brain checks that list before it sends a multi-image or quote job, so an older lane fails the job with "update the lane's Pi" instead of posting the wrong thing. Update brain and clapper together.
 
 ## Caption length
 Brain rejects an X caption over `X_MAX_CHARS` (default 280) with a 400 at `/upload`, before anything is queued. The count follows X's rules closely but not exactly: every link counts 23, most CJK characters and emoji count 2. Set `X_MAX_CHARS` higher in `/etc/uploader.env` on brain and clapper if the account allows longer posts, or `0` to turn the check off. The lane runs the same check, so a too-long caption never fails as a flow error and never pauses the X lane.

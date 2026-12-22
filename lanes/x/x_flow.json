@@ -2,6 +2,9 @@
   "version": 1,
   "steps": [
     {"id": "logged_in", "action": "read", "selector": "[data-testid=\"SideNav_NewTweet_Button\"], [data-testid=\"tweetTextarea_0\"]"},
+    {"id": "quote_open", "action": "click", "selector": "[data-testid=\"retweet\"], [data-testid=\"unretweet\"]", "optional": true},
+    {"id": "quote_item", "action": "click", "selector": "[role=\"menu\"] a[href=\"/compose/post\"]", "name": "Quote", "optional": true},
+    {"id": "dialog", "action": "read", "selector": "[role=\"dialog\"]", "optional": true},
     {"id": "composer", "action": "fill_caption", "selector": "div[data-testid=\"tweetTextarea_0\"]"},
     {"id": "file_input", "action": "set_file", "selector": "input[data-testid=\"fileInput\"]"},
     {"id": "attachments", "action": "wait", "selector": "div[data-testid=\"attachments\"]"},

@@ -2,27 +2,36 @@
 
 POST /upload        multipart: file (optional for text-only x), caption, platform
                     ("tiktok", "insta", "clapper", "x", or comma list),
-                    optional reply_to (for x), optional callback_url
+                    optional reply_to or quote (for x), optional callback_url.
+                    For x, file may repeat (up to 4 images, in order), and
+                    media_url (repeatable) can stand in for file when its host
+                    is on MEDIA_URL_HOSTS.
 GET  /status/{id}   job status; a done X job also has post_id and post_url,
                     which the next post in a chain can send as reply_to
 GET  /jobs          recent jobs
+GET  /x/replies     ?status=<id or URL>: read-only counts and replies of an X post
 POST /retry/{id}    re-queue a failed job (media is kept on failure)
 GET  /health        brain + lane reachability
 """
 import asyncio
+import json
 import logging
 import os
 import shutil
 import sqlite3
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 
 from brain.pause import should_pause
+from lanes.common.xjob import (
+    REPLY_PREFIX, allowed_hosts, encode_caption, image_set_error, media_url_error,
+    required_features, status_id_of,
+)
 from lanes.common.xtext import caption_error, post_fields
 
 log = logging.getLogger("brain")
@@ -44,7 +53,12 @@ LANES = {
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 ALLOWED_EXT = VIDEO_EXT | IMAGE_EXT
-REPLY_PREFIX = "__REPLYTO__:"
+# media_url is off until hosts are listed. Exact host names, comma separated.
+MEDIA_URL_HOSTS = allowed_hosts(os.environ.get("MEDIA_URL_HOSTS", ""))
+try:
+    MEDIA_URL_MAX_BYTES = int(float(os.environ.get("MEDIA_URL_MAX_MB", "25")) * (1 << 20))
+except ValueError:
+    MEDIA_URL_MAX_BYTES = 25 << 20
 
 # ---------------------------------------------------------------- database
 def db() -> sqlite3.Connection:
@@ -65,6 +79,10 @@ def init_db():
                 attempts INTEGER DEFAULT 0, not_before REAL DEFAULT 0,
                 detail TEXT, created REAL, updated REAL)"""
         )
+        cols = {row["name"] for row in con.execute("PRAGMA table_info(jobs)")}
+        if "extra_media" not in cols:
+            # Images 2..4 of a multi-image X post, as a JSON list of paths.
+            con.execute("ALTER TABLE jobs ADD COLUMN extra_media TEXT")
         con.execute(
             "UPDATE jobs SET status='failed', detail='interrupted by brain restart; "
             "check the platform before retrying', updated=? WHERE status='running'",
@@ -79,6 +97,7 @@ def init_db():
 def row_to_dict(r: sqlite3.Row) -> dict:
     d = dict(r)
     d.pop("media_path", None)
+    d.pop("extra_media", None)
     if d.get("platform") == "x":
         fields = post_fields(d.get("detail") or "") if d.get("status") == "done" else {}
         d["post_id"] = fields.get("post_id")
@@ -146,6 +165,13 @@ def set_status(job_id: str, status: str, detail: str = "", not_before: float = 0
             (status, detail[:4000], not_before, time.time(), job_id),
         )
 
+def extra_paths(job) -> list[Path]:
+    try:
+        raw = json.loads(job["extra_media"] or "[]")
+    except (KeyError, IndexError, TypeError, ValueError):
+        return []
+    return [Path(p) for p in raw if isinstance(p, str)]
+
 def get_job(job_id: str):
     with db() as con:
         return con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -161,9 +187,42 @@ async def notify(job_id: str):
     except Exception as e:
         log.warning("webhook for %s failed: %s", job_id, e)
 
+class LaneUnreachable(Exception):
+    pass
+
+async def lane_features(c: httpx.AsyncClient, platform: str) -> set:
+    """What the lane says it can do. Raises LaneUnreachable when it can't be asked."""
+    headers = {"Authorization": f"Bearer {LANE_TOKEN}"} if LANE_TOKEN else {}
+    try:
+        r = await c.get(LANES[platform].rstrip("/") + "/health", headers=headers, timeout=15)
+    except httpx.HTTPError as e:
+        raise LaneUnreachable(f"{type(e).__name__}: {e}")
+    if r.status_code != 200:
+        return set()
+    try:
+        body = r.json()
+    except ValueError:
+        return set()
+    feats = body.get("features") if isinstance(body, dict) else None
+    return {f for f in feats if isinstance(f, str)} if isinstance(feats, list) else set()
+
+async def requeue_or_fail(job: dict, reason: str):
+    """The lane never got the job: retry with backoff, then fail."""
+    jid = job["id"]
+    if job["attempts"] < MAX_CONNECT_ATTEMPTS:
+        delay = min(600, 30 * 2 ** (job["attempts"] - 1))
+        await asyncio.to_thread(
+            set_status, jid, "queued", f"lane unreachable ({reason}); retry in {delay}s",
+            time.time() + delay,
+        )
+        return
+    await asyncio.to_thread(set_status, jid, "failed", f"lane unreachable: {reason}")
+    await notify(jid)
+
 async def run_job(job: dict):
     jid, platform = job["id"], job["platform"]
     media = None
+    extras = extra_paths(job)
     if job["media_path"]:
         media = Path(job["media_path"])
         if not media.exists() or media.stat().st_size == 0:
@@ -172,37 +231,48 @@ async def run_job(job: dict):
     elif platform != "x":
         await asyncio.to_thread(set_status, jid, "failed", "media file missing")
         return
+    if any(not p.exists() or p.stat().st_size == 0 for p in extras):
+        await asyncio.to_thread(set_status, jid, "failed", "media file missing")
+        return
     url = LANES[platform].rstrip("/") + "/run"
     headers = {"Authorization": f"Bearer {LANE_TOKEN}"} if LANE_TOKEN else {}
+    need = required_features(job["caption"] or "", len(extras)) if platform == "x" else set()
     log.info("dispatching %s -> %s", jid, url)
     try:
         timeout = httpx.Timeout(LANE_TIMEOUT, connect=15)
         async with httpx.AsyncClient(timeout=timeout) as c:
-            data = {"job_id": jid, "caption": job["caption"] or ""}
-            if media:
-                # Keep video/mp4 for the browser lanes. Images go as bytes; the X lane uses the suffix.
-                mime = "video/mp4" if media.suffix.lower() in VIDEO_EXT else "application/octet-stream"
-                with media.open("rb") as fh:
-                    resp = await c.post(
-                        url,
-                        headers=headers,
-                        data=data,
-                        files={"file": (media.name, fh, mime)},
+            if need:
+                # An older lane would post a quote marker as text or drop images 2..4.
+                try:
+                    missing = need - await lane_features(c, platform)
+                except LaneUnreachable as e:
+                    await requeue_or_fail(job, str(e))
+                    return
+                if missing:
+                    await asyncio.to_thread(
+                        set_status, jid, "failed",
+                        f"the {platform} lane can't do {', '.join(sorted(missing))} yet; "
+                        "update the lane's Pi with scripts/update.sh, then retry this job",
                     )
-            else:
-                resp = await c.post(url, headers=headers, data=data)
+                    await notify(jid)
+                    return
+            data = {"job_id": jid, "caption": job["caption"] or ""}
+            with ExitStack() as stack:
+                files = []
+                if media:
+                    # Keep video/mp4 for the browser lanes. Images go as bytes; the X lane uses the suffix.
+                    mime = "video/mp4" if media.suffix.lower() in VIDEO_EXT else "application/octet-stream"
+                    files.append(("file", (media.name, stack.enter_context(media.open("rb")), mime)))
+                for path in extras:
+                    files.append(("extra_file", (path.name, stack.enter_context(path.open("rb")),
+                                                 "application/octet-stream")))
+                if files:
+                    resp = await c.post(url, headers=headers, data=data, files=files)
+                else:
+                    resp = await c.post(url, headers=headers, data=data)
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         # Lane never received the job: safe to retry with backoff.
-        if job["attempts"] < MAX_CONNECT_ATTEMPTS:
-            delay = min(600, 30 * 2 ** (job["attempts"] - 1))
-            await asyncio.to_thread(
-                set_status, jid, "queued", f"lane unreachable ({e}); retry in {delay}s",
-                time.time() + delay,
-            )
-            return
-        detail = f"lane unreachable: {e}"
-        await asyncio.to_thread(set_status, jid, "failed", detail)
-        await notify(jid)
+        await requeue_or_fail(job, str(e))
         return
     except httpx.HTTPError as e:
         # Upload may have happened (e.g. read timeout). Do not auto-retry.
@@ -220,6 +290,8 @@ async def run_job(job: dict):
         await asyncio.to_thread(set_status, jid, "done", resp.text)
         if media:
             media.unlink(missing_ok=True)
+        for path in extras:
+            path.unlink(missing_ok=True)
     else:
         detail = f"HTTP {resp.status_code}: {resp.text}"
         await asyncio.to_thread(set_status, jid, "failed", detail)
@@ -255,20 +327,79 @@ def auth(authorization: str = Header(default="")):
         raise HTTPException(401, "bad or missing token")
 
 # ---------------------------------------------------------------- endpoints
+async def fetch_media_url(url: str, ext: str) -> Path:
+    """Download one media_url into MEDIA. Hosts are checked before this is called.
+
+    Redirects are not followed, so the allowlist can't be stepped around.
+    """
+    tmp = MEDIA / f"incoming-{uuid.uuid4().hex}{ext}"
+    want = "video/" if ext in VIDEO_EXT else "image/"
+    size = 0
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), follow_redirects=False) as c:
+            async with c.stream("GET", url) as r:
+                if r.status_code != 200:
+                    raise HTTPException(400, f"media_url answered HTTP {r.status_code}: {url}")
+                ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+                if not ctype.startswith(want):
+                    raise HTTPException(400, f"media_url is {ctype or 'untyped'}, expected {want}*: {url}")
+                declared = r.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > MEDIA_URL_MAX_BYTES:
+                    raise HTTPException(413, f"media_url is over MEDIA_URL_MAX_MB: {url}")
+                with tmp.open("wb") as out:
+                    async for chunk in r.aiter_bytes(1 << 20):
+                        size += len(chunk)
+                        if size > MEDIA_URL_MAX_BYTES:
+                            raise HTTPException(413, f"media_url is over MEDIA_URL_MAX_MB: {url}")
+                        out.write(chunk)
+    except HTTPException:
+        tmp.unlink(missing_ok=True)
+        raise
+    except (httpx.HTTPError, OSError) as e:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, f"could not fetch media_url ({type(e).__name__}): {url}")
+    if size == 0:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, f"media_url was empty: {url}")
+    return tmp
+
+async def save_upload(file: UploadFile, ext: str) -> Path:
+    tmp = MEDIA / f"incoming-{uuid.uuid4().hex}{ext}"
+    with tmp.open("wb") as out:
+        while chunk := await file.read(1 << 20):
+            out.write(chunk)
+    if tmp.stat().st_size == 0:
+        tmp.unlink()
+        raise HTTPException(400, "empty file")
+    return tmp
+
 @app.post("/upload", dependencies=[Depends(auth)])
 async def upload(
-    file: UploadFile | None = File(None),
+    file: list[UploadFile] | None = File(None),
     caption: str = Form(""),
     platform: str = Form(...),
     reply_to: str = Form(""),
+    quote: str = Form(""),
+    media_url: list[str] | None = Form(None),
     callback_url: str = Form(""),
 ):
     platforms = [p.strip().lower() for p in platform.split(",") if p.strip()]
     bad = [p for p in platforms if p not in LANES]
     if not platforms or bad:
         raise HTTPException(400, f"platform must be one or more of {sorted(LANES)}")
-    if reply_to and platforms != ["x"]:
+    x_only = platforms == ["x"]
+    if reply_to and not x_only:
         raise HTTPException(400, "reply_to is only supported for platform=x")
+    if quote and not x_only:
+        raise HTTPException(400, "quote is only supported for platform=x")
+    if reply_to and quote:
+        raise HTTPException(400, "send reply_to or quote, not both")
+    reply_id = status_id_of(reply_to) if reply_to else ""
+    if reply_to and not reply_id:
+        raise HTTPException(400, "reply_to must be a status id or an x.com / twitter.com status URL")
+    quote_id = status_id_of(quote) if quote else ""
+    if quote and not quote_id:
+        raise HTTPException(400, "quote must be a status id or an x.com / twitter.com status URL")
     if "x" in platforms:
         # Checked before anything is saved or queued. X keeps Post disabled for an
         # over-long caption, and that late failure would count toward pausing the lane.
@@ -276,47 +407,72 @@ async def upload(
         if too_long:
             raise HTTPException(400, too_long)
 
-    media_path = None
-    if file and file.filename:
-        ext = Path(file.filename).suffix.lower()
+    uploads = [f for f in (file or []) if f is not None and f.filename]
+    urls = [u.strip() for u in (media_url or []) if u and u.strip()]
+    if uploads and urls:
+        raise HTTPException(400, "send file or media_url, not both")
+    exts = []
+    for f in uploads:
+        ext = Path(f.filename).suffix.lower()
         if ext not in ALLOWED_EXT:
             raise HTTPException(400, f"unsupported file type {ext}")
-        if ext in IMAGE_EXT and platforms != ["x"]:
+        exts.append(ext)
+    for u in urls:
+        err, ext = media_url_error(u, MEDIA_URL_HOSTS, ALLOWED_EXT)
+        if err:
+            raise HTTPException(400, err)
+        exts.append(ext)
+    if len(exts) > 1:
+        if not x_only:
+            raise HTTPException(400, "more than one file is only supported for platform=x (images)")
+        too_many = image_set_error(exts)
+        if too_many:
+            raise HTTPException(400, too_many)
+    for ext in exts:
+        if ext in IMAGE_EXT and not x_only:
             raise HTTPException(400, "images are only supported for platform=x")
         if ext in VIDEO_EXT and "x" in platforms:
-            raise HTTPException(400, "platform x accepts text or an image, not a video")
-        tmp = MEDIA / f"incoming-{uuid.uuid4().hex}{ext}"
-        with tmp.open("wb") as out:
-            while chunk := await file.read(1 << 20):
-                out.write(chunk)
-        if tmp.stat().st_size == 0:
-            tmp.unlink()
-            raise HTTPException(400, "empty file")
-        media_path = str(tmp)
-    elif platforms != ["x"] or not caption.strip():
+            raise HTTPException(400, "platform x accepts text or images, not a video")
+    if not exts and (not x_only or not caption.strip()):
         raise HTTPException(400, "file required (text-only posts are platform=x with a caption)")
 
-    final_caption = caption
-    if reply_to and "x" in platforms:
-        final_caption = f"{REPLY_PREFIX}{reply_to}\n{caption}"
+    saved: list[Path] = []
+    try:
+        for f, ext in zip(uploads, exts):
+            saved.append(await save_upload(f, ext))
+        for u, ext in zip(urls, exts):
+            saved.append(await fetch_media_url(u, ext))
+    except BaseException:
+        for path in saved:
+            path.unlink(missing_ok=True)
+        raise
+
+    final_caption = encode_caption(caption, reply_id, quote_id) if x_only else caption
 
     now, ids = time.time(), []
-    with db() as con:
-        for p in platforms:
-            jid = uuid.uuid4().hex[:12]
-            dest = None
-            if media_path:
-                ext = Path(media_path).suffix
-                dest = str(MEDIA / f"{jid}{ext}")
-                shutil.copyfile(media_path, dest)
-            con.execute(
-                "INSERT INTO jobs (id, platform, caption, media_path, callback_url, status, "
-                "created, updated) VALUES (?,?,?,?,?, 'queued', ?, ?)",
-                (jid, p, final_caption if p == "x" else caption, dest, callback_url or None, now, now),
-            )
-            ids.append({"job_id": jid, "platform": p})
-    if media_path:
-        Path(media_path).unlink(missing_ok=True)
+    try:
+        with db() as con:
+            for p in platforms:
+                jid = uuid.uuid4().hex[:12]
+                dest, extra = None, []
+                if saved:
+                    dest = str(MEDIA / f"{jid}{saved[0].suffix}")
+                    shutil.copyfile(saved[0], dest)
+                    # Only an x-only job can have more than one file, so there is one job here.
+                    for i, path in enumerate(saved[1:], start=2):
+                        target = MEDIA / f"{jid}-{i}{path.suffix}"
+                        shutil.copyfile(path, target)
+                        extra.append(str(target))
+                con.execute(
+                    "INSERT INTO jobs (id, platform, caption, media_path, extra_media, callback_url, "
+                    "status, created, updated) VALUES (?,?,?,?,?,?, 'queued', ?, ?)",
+                    (jid, p, final_caption if p == "x" else caption, dest,
+                     json.dumps(extra) if extra else None, callback_url or None, now, now),
+                )
+                ids.append({"job_id": jid, "platform": p})
+    finally:
+        for path in saved:
+            path.unlink(missing_ok=True)
     out = {"jobs": ids}
     if len(ids) == 1:
         out["job_id"] = ids[0]["job_id"]
@@ -346,6 +502,8 @@ async def retry(job_id: str):
         raise HTTPException(409, f"job is {r['status']}, only failed jobs can be retried")
     if r["media_path"] and not Path(r["media_path"]).exists():
         raise HTTPException(410, "media no longer on disk; re-upload instead")
+    if any(not p.exists() for p in extra_paths(r)):
+        raise HTTPException(410, "media no longer on disk; re-upload instead")
     with db() as con:
         con.execute(
             "UPDATE jobs SET status='queued', attempts=0, not_before=0, detail='manual retry', "
@@ -353,6 +511,27 @@ async def retry(job_id: str):
             (time.time(), job_id),
         )
     return {"job_id": job_id, "status": "queued"}
+
+@app.get("/x/replies", dependencies=[Depends(auth)])
+async def x_replies(status: str, limit: int = 50):
+    """Read-only: an X post's counts and replies, read by the X lane. Never posts or clicks."""
+    sid = status_id_of(status)
+    if not sid:
+        raise HTTPException(400, "status must be a status id or an x.com / twitter.com status URL")
+    headers = {"Authorization": f"Bearer {LANE_TOKEN}"} if LANE_TOKEN else {}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15)) as c:
+            r = await c.get(LANES["x"].rstrip("/") + "/replies", headers=headers,
+                            params={"status": sid, "limit": max(1, min(limit, 200))})
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"x lane unreachable ({type(e).__name__})")
+    if r.status_code == 409:
+        raise HTTPException(409, "x lane is busy with a post; try again in a minute")
+    if r.status_code == 404:
+        raise HTTPException(501, "the x lane can't read replies yet; update clapper with scripts/update.sh")
+    if r.status_code != 200:
+        raise HTTPException(502, f"x lane: HTTP {r.status_code}: {r.text[:300]}")
+    return r.json()
 
 @app.get("/lanes", dependencies=[Depends(auth)])
 async def lanes():
