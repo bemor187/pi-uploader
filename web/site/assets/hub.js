@@ -137,11 +137,11 @@ function renderTargets(el) {
 
 let filter = "all";
 const KEY_NAME = "pigrid.approve_key";
-const REPLY_RE = /^__REPLYTO__:([^\n]*)\n?/;
+const TARGET_RE = /^__(REPLYTO|QUOTE)__:([^\n]*)\n?/;
 function captionCell(j) {
-  const raw = String(j.caption || ""), m = raw.match(REPLY_RE);
+  const raw = String(j.caption || ""), m = raw.match(TARGET_RE);
   const text = m ? raw.slice(m[0].length) : raw;
-  const extra = (m ? `<div class="muted">reply to ${esc(m[1])}</div>` : "") + (j.has_media ? `<div class="muted">+ image</div>` : "");
+  const extra = (m ? `<div class="muted">${m[1] === "QUOTE" ? "quotes" : "reply to"} ${esc(m[2])}</div>` : "") + (j.has_media ? `<div class="muted">+ image(s)</div>` : "");
   // drafts show the whole caption, since that's what the person is approving
   return (esc(j.status === "draft" ? text : text.slice(0, 80)) || "—") + extra;
 }
@@ -152,7 +152,7 @@ function draftButtons(j) {
 async function decide(act, id) {
   const job = (state.jobs || []).find(j => j && j.id === id);
   if (!job || job.status !== "draft") return;
-  const text = String(job.caption || "").replace(REPLY_RE, "");
+  const text = String(job.caption || "").replace(TARGET_RE, "");
   if (act === "approve" && !confirm(`Post this to X?\n\n${text}`)) return;
   if (act === "reject" && !confirm("Reject this draft? It won't be posted.")) return;
   let key = localStorage.getItem(KEY_NAME);

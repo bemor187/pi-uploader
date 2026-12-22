@@ -118,7 +118,7 @@ curl -H "Authorization: Bearer $API_TOKEN" http://brain/status/a1b2c3d4e5f6
 curl -H "Authorization: Bearer $API_TOKEN" http://brain/jobs
 curl -X POST -H "Authorization: Bearer $API_TOKEN" http://brain/retry/a1b2c3d4e5f6
 
-# X: text only, image + text, or a reply. reply_to is only valid with platform=x.
+# X: text only, up to 4 images + text, a reply or a quote. reply_to and quote are only valid with platform=x.
 # Use --form-string for caption and reply_to: with -F, a caption that starts with @ is read as a file.
 curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
   --form-string "caption=Hello from the stack" --form-string "platform=x"
@@ -127,6 +127,14 @@ curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
 curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
   --form-string "caption=Agreed" --form-string "platform=x" \
   --form-string "reply_to=https://x.com/user/status/1234567890"
+curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
+  -F "file=@slide-1.png" -F "file=@slide-2.png" --form-string "caption=Two slides" --form-string "platform=x"
+curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
+  --form-string "caption=Scoreboard" --form-string "platform=x" \
+  --form-string "quote=https://x.com/user/status/1234567890"
+# Read-only: an X post's views and replies.
+curl -s -H "Authorization: Bearer $API_TOKEN" "http://brain/x/replies?status=1234567890"
+# media_url (repeatable) makes brain fetch the file itself, only from hosts in MEDIA_URL_HOSTS.
 # X jobs start as "draft" and post only after you approve them on http://web/queue/ (see lanes/x/README.md).
 # A done X job's /status has post_id and post_url; send post_url as the next reply_to to chain posts.
 # X captions over X_MAX_CHARS (default 280, links count 23) get a 400 at /upload.
@@ -319,7 +327,7 @@ On web it reloads nginx. It doesn't upgrade system packages, and it keeps `/etc/
 - TikTok and Instagram change their web UIs. When a step breaks, the failure screenshot shows which one.
   The selectors are near the top of each `lanes/*/app.py`.
 - Clapper's confirmation step is optional until calibrated, so before then "done" means the Post button was tapped.
-- The X lane posts text, an image plus text, or a reply through x.com. It does not post video. When X changes the composer, update the selectors in `lanes/x/x_flow.json`. The failure screenshot shows which step broke.
+- The X lane posts text, up to 4 images plus text, a reply or a quote through x.com, and can read a post's views and replies (read-only). It does not post video. When X changes the composer, update the selectors in `lanes/x/x_flow.json`. The failure screenshot shows which step broke.
 - Automated posting can trigger platform checks (captchas, "suspicious login"). Uploading at human-like rates helps.
 
 ## Support my work 🙏

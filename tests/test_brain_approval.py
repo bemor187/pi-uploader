@@ -22,7 +22,8 @@ def run(coro):
 
 
 def queue_x(caption="@someone here you go", reply_to=""):
-    out = run(brain.upload(file=None, caption=caption, platform="x", reply_to=reply_to, callback_url=""))
+    out = run(brain.upload(file=None, caption=caption, platform="x", reply_to=reply_to, quote="",
+                           media_url=None, callback_url=""))
     return out["job_id"], out
 
 
