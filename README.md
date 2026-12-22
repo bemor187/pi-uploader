@@ -107,7 +107,7 @@ curl -H "Authorization: Bearer $LANE_TOKEN" http://clapper:8101/check
 curl -X POST http://brain/upload \
   -H "Authorization: Bearer $API_TOKEN" \
   -F "file=@clip.mp4" \
-  -F "caption=New drop 🔥 #fyp" \
+  --form-string "caption=New drop 🔥 #fyp" \
   -F "platform=tiktok,insta,clapper" \
   -F "callback_url=http://optional-webhook/endpoint"
 # -> {"jobs":[{"job_id":"a1b2c3d4e5f6","platform":"tiktok"}, ...]}  (plus "job_id" when one platform)
@@ -119,13 +119,16 @@ curl -H "Authorization: Bearer $API_TOKEN" http://brain/jobs
 curl -X POST -H "Authorization: Bearer $API_TOKEN" http://brain/retry/a1b2c3d4e5f6
 
 # X: text only, image + text, or a reply. reply_to is only valid with platform=x.
+# Use --form-string for caption and reply_to: with -F, a caption that starts with @ is read as a file.
 curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
-  -F "caption=Hello from the stack" -F "platform=x"
+  --form-string "caption=Hello from the stack" --form-string "platform=x"
 curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
-  -F "file=@photo.jpg" -F "caption=Nice shot" -F "platform=x"
+  -F "file=@photo.jpg" --form-string "caption=Nice shot" --form-string "platform=x"
 curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
-  -F "caption=Agreed" -F "platform=x" \
-  -F "reply_to=https://x.com/user/status/1234567890"
+  --form-string "caption=Agreed" --form-string "platform=x" \
+  --form-string "reply_to=https://x.com/user/status/1234567890"
+# A done X job's /status has post_id and post_url; send post_url as the next reply_to to chain posts.
+# X captions over X_MAX_CHARS (default 280, links count 23) get a 400 at /upload.
 ```
 
 `http://brain` works for anything on your tailnet.

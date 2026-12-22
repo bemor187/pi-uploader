@@ -16,6 +16,7 @@ from playwright.async_api import TimeoutError as PwTimeout
 from lanes.common.browser import add_login_routes, browser_page, dismiss_popups, try_click, type_caption
 from lanes.common.flow import load_flow, selector, validate_flow_patch
 from lanes.common.lane import DEBUG_DIR, LaneError, create_app
+from lanes.common.xtext import caption_error, parse_create_tweet, parse_status_href, post_url
 
 FLOW = load_flow(Path(__file__).with_name("x_flow.json"))
 COMPOSE_URL = "https://x.com/compose/post"
@@ -141,18 +142,41 @@ async def _click_post(page, post_sel: str):
         await asyncio.sleep(0.5)
 
 
-async def _publish(page, post_sel: str):
+async def _id_from_toast(page) -> tuple[str, str]:
+    """Read the new post from the "Your post was sent. View" toast, if it has a link."""
+    links = page.locator('[data-testid="toast"] a[href*="/status/"]')
+    try:
+        if await links.count():
+            return parse_status_href(await links.first.get_attribute("href") or "")
+    except Exception:
+        pass
+    return "", ""
+
+
+async def _publish(page, post_sel: str) -> tuple[str, str]:
+    """Click Post and return (status_id, screen_name) of the new post, "" when unknown."""
     confirm = page.locator('[data-testid="confirmationSheetConfirm"]')
     try:
         async with page.expect_response(
             lambda r: "CreateTweet" in r.url and r.status == 200, timeout=30_000
-        ):
+        ) as created:
             await _click_post(page, post_sel)
             await try_click(page, confirm, 1_500)
     except PwTimeout:
         toast = page.get_by_text(re.compile(r"your post was sent", re.I))
         if await toast.count() == 0:
             raise LaneError("clicked Post but X did not confirm the post; check the account")
+        return await _id_from_toast(page)
+    try:
+        body = await (await created.value).json()
+    except Exception:
+        body = None
+    status_id, screen_name, error = parse_create_tweet(body)
+    if error:
+        raise LaneError(f"clicked Post but X refused the post: {error}")
+    if not status_id:
+        status_id, screen_name = await _id_from_toast(page)
+    return status_id, screen_name
 
 
 async def upload(media: Path, caption: str, job_id: str, *, dry: bool = False, flow: dict | None = None) -> dict:
@@ -169,6 +193,10 @@ async def upload(media: Path, caption: str, job_id: str, *, dry: bool = False, f
         raise LaneError("x lane only posts text or an image (jpg, png, webp, gif)")
     if not text.strip() and not has_image:
         raise LaneError("X post needs text or an image")
+    too_long = caption_error(text)
+    if too_long:
+        # Not a flow error: X would keep Post disabled, and this must not pause the lane.
+        raise LaneError(too_long)
     async with browser_page("x") as page:
         try:
             box = await _open_composer(page, reply_url, composer_sel, logged_in_sel)
@@ -180,8 +208,16 @@ async def upload(media: Path, caption: str, job_id: str, *, dry: bool = False, f
             await _fill(page, box, text)
             if dry:
                 return {"ok": True, "dry_run": True, "stopped_before": "post", "url": page.url, "reply": bool(reply_url)}
-            await _publish(page, post_sel)
-            return {"detail": "posted to X", "url": page.url, "reply_to": reply_url or ""}
+            status_id, screen_name = await _publish(page, post_sel)
+            result = {
+                "detail": "posted to X",
+                "status_id": status_id,
+                "url": post_url(status_id, screen_name),
+                "reply_to": reply_url or "",
+            }
+            if not status_id:
+                result["warning"] = "posted, but X did not return the new post's id; find it on the profile"
+            return result
         except Exception:
             await _save_evidence(page, job_id)
             raise
