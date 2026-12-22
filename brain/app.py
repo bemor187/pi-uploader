@@ -7,9 +7,16 @@ GET  /status/{id}   job status; a done X job also has post_id and post_url,
                     which the next post in a chain can send as reply_to
 GET  /jobs          recent jobs
 POST /retry/{id}    re-queue a failed job (media is kept on failure)
+POST /approve/{id}  let a draft X job post (APPROVE_TOKEN, not API_TOKEN)
+POST /reject/{id}   drop a draft X job without posting (APPROVE_TOKEN)
+
+X jobs start as "draft" and are never dispatched until a person approves them
+(X_REQUIRE_APPROVAL=1, the default). The approval key is separate from API_TOKEN,
+so an agent that can queue posts cannot approve its own.
 GET  /health        brain + lane reachability
 """
 import asyncio
+import hmac
 import logging
 import os
 import shutil
@@ -45,6 +52,12 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 ALLOWED_EXT = VIDEO_EXT | IMAGE_EXT
 REPLY_PREFIX = "__REPLYTO__:"
+APPROVE_TOKEN = os.environ.get("APPROVE_TOKEN", "")
+X_REQUIRE_APPROVAL = os.environ.get("X_REQUIRE_APPROVAL", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def needs_approval(platform: str) -> bool:
+    return platform == "x" and X_REQUIRE_APPROVAL
 
 # ---------------------------------------------------------------- database
 def db() -> sqlite3.Connection:
@@ -78,7 +91,7 @@ def init_db():
 
 def row_to_dict(r: sqlite3.Row) -> dict:
     d = dict(r)
-    d.pop("media_path", None)
+    d["has_media"] = bool(d.pop("media_path", None))
     if d.get("platform") == "x":
         fields = post_fields(d.get("detail") or "") if d.get("status") == "done" else {}
         d["post_id"] = fields.get("post_id")
@@ -309,12 +322,14 @@ async def upload(
                 ext = Path(media_path).suffix
                 dest = str(MEDIA / f"{jid}{ext}")
                 shutil.copyfile(media_path, dest)
+            status = "draft" if needs_approval(p) else "queued"
             con.execute(
-                "INSERT INTO jobs (id, platform, caption, media_path, callback_url, status, "
-                "created, updated) VALUES (?,?,?,?,?, 'queued', ?, ?)",
-                (jid, p, final_caption if p == "x" else caption, dest, callback_url or None, now, now),
+                "INSERT INTO jobs (id, platform, caption, media_path, callback_url, status, detail, "
+                "created, updated) VALUES (?,?,?,?,?,?,?,?,?)",
+                (jid, p, final_caption if p == "x" else caption, dest, callback_url or None, status,
+                 "waiting for approval" if status == "draft" else None, now, now),
             )
-            ids.append({"job_id": jid, "platform": p})
+            ids.append({"job_id": jid, "platform": p, "status": status})
     if media_path:
         Path(media_path).unlink(missing_ok=True)
     out = {"jobs": ids}
@@ -346,13 +361,55 @@ async def retry(job_id: str):
         raise HTTPException(409, f"job is {r['status']}, only failed jobs can be retried")
     if r["media_path"] and not Path(r["media_path"]).exists():
         raise HTTPException(410, "media no longer on disk; re-upload instead")
+    # A retried X post goes back to waiting for approval: the first try may have posted.
+    status = "draft" if needs_approval(r["platform"]) else "queued"
+    detail = "manual retry; waiting for approval" if status == "draft" else "manual retry"
     with db() as con:
         con.execute(
-            "UPDATE jobs SET status='queued', attempts=0, not_before=0, detail='manual retry', "
-            "updated=? WHERE id=?",
-            (time.time(), job_id),
+            "UPDATE jobs SET status=?, attempts=0, not_before=0, detail=?, updated=? WHERE id=?",
+            (status, detail, time.time(), job_id),
         )
-    return {"job_id": job_id, "status": "queued"}
+    return {"job_id": job_id, "status": status}
+
+def check_approver(authorization: str):
+    """Approve and reject take APPROVE_TOKEN only. Missing or reused keys fail closed."""
+    if not APPROVE_TOKEN:
+        raise HTTPException(503, "APPROVE_TOKEN is not set on brain, so drafts stay held")
+    if API_TOKEN and hmac.compare_digest(APPROVE_TOKEN, API_TOKEN):
+        raise HTTPException(503, "APPROVE_TOKEN must differ from API_TOKEN, so drafts stay held")
+    if not hmac.compare_digest(authorization or "", f"Bearer {APPROVE_TOKEN}"):
+        raise HTTPException(401, "bad or missing approval key")
+
+def decide_draft(job_id: str, status: str, detail: str):
+    """Move a draft to status. Returns the row, or raises 404/409. Atomic, so a draft is decided once."""
+    with db() as con:
+        cur = con.execute(
+            "UPDATE jobs SET status=?, detail=?, not_before=0, updated=? WHERE id=? AND status='draft'",
+            (status, detail, time.time(), job_id),
+        )
+        if cur.rowcount == 1:
+            return con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = con.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "no such job")
+    raise HTTPException(409, f"job is {row['status']}, only drafts can be approved or rejected")
+
+@app.post("/approve/{job_id}")
+async def approve(job_id: str, authorization: str = Header(default="")):
+    check_approver(authorization)
+    r = await asyncio.to_thread(decide_draft, job_id, "queued", "approved")
+    log.info("approved %s", job_id)
+    return row_to_dict(r)
+
+@app.post("/reject/{job_id}")
+async def reject(job_id: str, authorization: str = Header(default="")):
+    check_approver(authorization)
+    r = await asyncio.to_thread(decide_draft, job_id, "rejected", "rejected; not posted")
+    if r["media_path"]:
+        Path(r["media_path"]).unlink(missing_ok=True)
+    log.info("rejected %s", job_id)
+    await notify(job_id)
+    return row_to_dict(r)
 
 @app.get("/lanes", dependencies=[Depends(auth)])
 async def lanes():

@@ -1,7 +1,9 @@
 /* pi-web-hub: live dashboard for the Pi cluster.
- * Everything goes through same-origin nginx proxies on the web Pi (/api/...), so there's no CORS
- * and no token ever reaches the browser or this file. nginx injects tokens server-side when
- * /etc/uploader.env has them (see web/nginx-web.conf + scripts/web-hub.sh).
+ * Everything goes through same-origin nginx proxies on the web Pi (/api/...), so there's no CORS.
+ * nginx injects the read-only tokens server-side when /etc/uploader.env has them (see
+ * web/nginx-web.conf + scripts/web-hub.sh); none of those reach the browser. The one exception is
+ * the approval key for draft X jobs: the person types it once, it stays in this browser's
+ * localStorage, and it is sent only to /api/brain/approve|reject.
  * Every field is optional: a missing value renders as "—", never throws. */
 (() => {
 "use strict";
@@ -134,6 +136,40 @@ function renderTargets(el) {
 }
 
 let filter = "all";
+const KEY_NAME = "pigrid.approve_key";
+const REPLY_RE = /^__REPLYTO__:([^\n]*)\n?/;
+function captionCell(j) {
+  const raw = String(j.caption || ""), m = raw.match(REPLY_RE);
+  const text = m ? raw.slice(m[0].length) : raw;
+  const extra = (m ? `<div class="muted">reply to ${esc(m[1])}</div>` : "") + (j.has_media ? `<div class="muted">+ image</div>` : "");
+  // drafts show the whole caption, since that's what the person is approving
+  return (esc(j.status === "draft" ? text : text.slice(0, 80)) || "—") + extra;
+}
+function draftButtons(j) {
+  if (j.status !== "draft") return "";
+  return `<div class="strip" style="margin-top:6px"><button data-act="approve" data-id="${esc(j.id)}">approve</button><button data-act="reject" data-id="${esc(j.id)}">reject</button></div>`;
+}
+async function decide(act, id) {
+  const job = (state.jobs || []).find(j => j && j.id === id);
+  if (!job || job.status !== "draft") return;
+  const text = String(job.caption || "").replace(REPLY_RE, "");
+  if (act === "approve" && !confirm(`Post this to X?\n\n${text}`)) return;
+  if (act === "reject" && !confirm("Reject this draft? It won't be posted.")) return;
+  let key = localStorage.getItem(KEY_NAME);
+  if (!key) {
+    key = (prompt("Brain approval key (APPROVE_TOKEN). It stays in this browser only.") || "").trim();
+    if (!key) return;
+    localStorage.setItem(KEY_NAME, key);
+  }
+  let res;
+  try {
+    res = await fetch(`/api/brain/${act}/${encodeURIComponent(id)}`, { method: "POST", cache: "no-store", headers: { Authorization: `Bearer ${key}`, Accept: "application/json" } });
+  } catch (_) { alert("brain unreachable; nothing changed"); return; }
+  let body = null; try { body = await res.json(); } catch (_) {}
+  if (res.status === 401) { localStorage.removeItem(KEY_NAME); alert("brain refused the approval key, so it was cleared. Nothing changed."); }
+  else if (!res.ok) alert(`${act} failed: ${(body && body.detail) || "HTTP " + res.status}`);
+  poll();
+}
 function renderJobs(el, statsEl, limit) {
   if (!state.jobs) {
     statsEl && (statsEl.innerHTML = "");
@@ -142,11 +178,11 @@ function renderJobs(el, statsEl, limit) {
   }
   const jobs = state.jobs.filter(j => j && typeof j === "object");
   const count = s => jobs.filter(j => j.status === s).length;
-  if (statsEl) statsEl.innerHTML = ["queued", "running", "done", "failed"].map(s => `<div class="panel stat"><div class="n st-${s}" style="color:${{ queued: "var(--cyan)", running: "var(--gold)", done: "var(--lime)", failed: "var(--hot)" }[s]}">${count(s)}</div><div class="l">${s}</div></div>`).join("");
+  if (statsEl) statsEl.innerHTML = ["draft", "queued", "running", "done", "failed"].map(s => `<div class="panel stat"><div class="n st-${s}" style="color:${{ draft: "var(--gold)", queued: "var(--cyan)", running: "var(--gold)", done: "var(--lime)", failed: "var(--hot)" }[s]}">${count(s)}</div><div class="l">${s}</div></div>`).join("");
   const shown = jobs.filter(j => filter === "all" || j.status === filter || j.platform === filter).slice(0, limit || 200);
   el.innerHTML = shown.length ? `<table class="jobs"><thead><tr><th>job</th><th>lane</th><th>status</th><th>caption</th><th>detail</th><th>tries</th><th>updated</th></tr></thead><tbody>${shown.map(j => `<tr>
     <td>${esc(dash(j.id))}</td><td>${esc(dash(j.platform))}</td><td><span class="st ${esc(j.status)}">${esc(dash(j.status))}</span></td>
-    <td class="detail">${esc(String(j.caption || "").slice(0, 80)) || "—"}</td><td class="detail">${esc(dash(j.detail))}</td><td>${esc(dash(j.attempts))}</td><td title="${esc(when(j.updated))}">${ago(j.updated || j.created)}</td></tr>`).join("")}</tbody></table>`
+    <td class="detail">${captionCell(j)}${draftButtons(j)}</td><td class="detail">${esc(dash(j.detail))}</td><td>${esc(dash(j.attempts))}</td><td title="${esc(when(j.updated))}">${ago(j.updated || j.created)}</td></tr>`).join("")}</tbody></table>`
     : `<p class="muted">no jobs match.</p>`;
 }
 
@@ -167,7 +203,7 @@ function termLines() {
   const L = [];
   L.push(`<span class="m">$</span> <span class="c">pi-grid</span> --status`);
   HOSTS.forEach(h => { const v = hostView(h); L.push(`  ${h.name.padEnd(9)} <span class="${v.status === "up" ? "" : v.status === "warn" ? "g" : "h"}">[${v.status.toUpperCase().padEnd(4)}]</span> ${num(v.m.temp_c) !== null ? v.m.temp_c + "°C" : "  —  "}  ${esc(v.why)}`); });
-  if (state.jobs) { const f = state.jobs.filter(j => j.status === "failed").length, q = state.jobs.filter(j => j.status === "queued" || j.status === "running").length; L.push(`  queue     ${q} in flight · <span class="${f ? "h" : ""}">${f} failed</span>`); }
+  if (state.jobs) { const f = state.jobs.filter(j => j.status === "failed").length, q = state.jobs.filter(j => j.status === "queued" || j.status === "running").length, d = state.jobs.filter(j => j.status === "draft").length; L.push(`  queue     ${q} in flight · <span class="${d ? "g" : ""}">${d} to approve</span> · <span class="${f ? "h" : ""}">${f} failed</span>`); }
   else L.push(`  queue     <span class="g">locked (${esc(state.jobsErr || "no token")})</span>`);
   return L;
 }
@@ -194,6 +230,13 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".filters button").forEach(b => b.addEventListener("click", () => {
     filter = b.dataset.f; document.querySelectorAll(".filters button").forEach(x => x.classList.toggle("on", x === b)); render();
   }));
+  const jobsEl = $("#jobs");
+  jobsEl && jobsEl.addEventListener("click", e => {
+    const b = e.target.closest("button[data-act]");
+    if (b) { b.disabled = true; decide(b.dataset.act, b.dataset.id).finally(() => { b.disabled = false; }); }
+  });
+  const forget = $("#forget-key");
+  forget && forget.addEventListener("click", e => { e.preventDefault(); localStorage.removeItem(KEY_NAME); alert("approval key removed from this browser"); });
   clock(); setInterval(clock, 1000);
   const hive = $("#hive"); hive && renderHive(hive);
   poll(); setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
