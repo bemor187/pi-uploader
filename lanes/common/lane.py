@@ -2,6 +2,10 @@
 
 A lane module provides:  async def upload(video: Path, caption: str, job_id: str) -> dict
 and optionally:          async def check() -> dict   (login / device check)
+
+A lane that takes more than one file (the X lane, for several images) passes
+max_extra_files; its upload then also gets extra=[Path, ...]. features is the
+list /health reports, so brain can tell an older lane from a newer one.
 """
 import asyncio
 import logging
@@ -36,6 +40,9 @@ def create_app(
     upload_fn: Callable[[Path, str, str], Awaitable[dict]],
     check_fn: Optional[Callable[[], Awaitable[dict]]] = None,
     dry_fn: Optional[Callable[[Optional[dict]], Awaitable[dict]]] = None,
+    *,
+    features: tuple = (),
+    max_extra_files: int = 0,
 ) -> FastAPI:
     WORK.mkdir(parents=True, exist_ok=True)
     DEBUG_DIR.mkdir(parents=True, exist_ok=True)
@@ -49,12 +56,25 @@ def create_app(
         if LANE_TOKEN and authorization != f"Bearer {LANE_TOKEN}" and token != LANE_TOKEN:
             raise HTTPException(401, "bad or missing token")
 
+    app.state.auth = auth
+
     @app.post("/run", dependencies=[Depends(auth)])
-    async def run(job_id: str = Form(...), caption: str = Form(""), file: UploadFile | None = File(None)):
+    async def run(
+        job_id: str = Form(...),
+        caption: str = Form(""),
+        file: UploadFile | None = File(None),
+        extra_file: list[UploadFile] | None = File(None),
+    ):
+        extra_in = [f for f in (extra_file or []) if f is not None and f.filename]
+        if len(extra_in) > max_extra_files:
+            raise HTTPException(400, f"{name} lane takes at most {max_extra_files} extra files")
+        if extra_in and (file is None or not file.filename):
+            raise HTTPException(400, "extra files need a first file")
         if lock.locked():
             raise HTTPException(409, "busy")
         async with lock:
             safe_id = "".join(ch for ch in job_id if ch.isalnum() or ch in "-_")[:40] or "job"
+            extras: list[Path] = []
             # Text-only jobs (the X lane) omit the file. Other lanes still receive a video.
             if file is None or not file.filename:
                 video = WORK / f"{safe_id}.txt"
@@ -67,7 +87,16 @@ def create_app(
                     shutil.copyfileobj(file.file, out, 1 << 20)
                 log.info("job %s: %d bytes, caption %d chars", safe_id, video.stat().st_size, len(caption))
             try:
-                result = await upload_fn(video, caption, safe_id)
+                for i, extra in enumerate(extra_in, start=2):
+                    path = WORK / f"{safe_id}-{i}{Path(extra.filename).suffix.lower()}"
+                    with path.open("wb") as out:
+                        shutil.copyfileobj(extra.file, out, 1 << 20)
+                    extras.append(path)
+                if extras:
+                    log.info("job %s: %d extra files", safe_id, len(extras))
+                    result = await upload_fn(video, caption, safe_id, extra=extras)
+                else:
+                    result = await upload_fn(video, caption, safe_id)
             except LaneError as e:
                 log.error("job %s failed: %s", safe_id, e)
                 raise HTTPException(500, str(e))
@@ -76,12 +105,14 @@ def create_app(
                 raise HTTPException(500, f"{type(e).__name__}: {e}")
             finally:
                 video.unlink(missing_ok=True)
+                for path in extras:
+                    path.unlink(missing_ok=True)
         log.info("job %s done: %s", safe_id, result)
         return {"ok": True, "lane": name, **(result or {})}
 
     @app.get("/health")
     async def health():
-        return {"lane": name, "busy": lock.locked()}
+        return {"lane": name, "busy": lock.locked(), "features": list(features)}
 
     if check_fn:
         @app.get("/check", dependencies=[Depends(auth)])
