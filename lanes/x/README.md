@@ -110,6 +110,16 @@ It answers with the post's `views`, `reply_count`, `like_count`, `repost_count`,
 ## Brain and lane versions
 The lane lists what it can do in `/health` (`features`). Brain checks that list before it sends a multi-image or quote job, so an older lane fails the job with "update the lane's Pi" instead of posting the wrong thing. Update brain and clapper together.
 
+## Approval
+Every X job starts as `draft` and brain never sends it to the lane until you approve it. Open `http://web/queue/` on the tailnet, check the caption, and press **approve** (or **reject**). The first press asks for brain's `APPROVE_TOKEN` and keeps it in that browser only. From a shell on the tailnet:
+
+```bash
+curl -X POST -H "Authorization: Bearer $APPROVE_TOKEN" http://brain/approve/<job_id>
+curl -X POST -H "Authorization: Bearer $APPROVE_TOKEN" http://brain/reject/<job_id>
+```
+
+`APPROVE_TOKEN` lives in `/etc/uploader.env` on brain and must differ from `API_TOKEN`, so an agent that can queue posts can't approve them. Keep it out of agent prompts and memory. If it's missing or equal to `API_TOKEN`, approve answers 503 and drafts stay held. `POST /retry/<id>` on a failed X job puts it back to `draft`, because the first try may have posted. `X_REQUIRE_APPROVAL=0` turns the hold off.
+
 ## Caption length
 Brain rejects an X caption over `X_MAX_CHARS` (default 280) with a 400 at `/upload`, before anything is queued. The count follows X's rules closely but not exactly: every link counts 23, most CJK characters and emoji count 2. Set `X_MAX_CHARS` higher in `/etc/uploader.env` on brain and clapper if the account allows longer posts, or `0` to turn the check off. The lane runs the same check, so a too-long caption never fails as a flow error and never pauses the X lane.
 

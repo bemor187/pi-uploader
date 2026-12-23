@@ -135,6 +135,7 @@ curl -X POST http://brain/upload -H "Authorization: Bearer $API_TOKEN" \
 # Read-only: an X post's views and replies.
 curl -s -H "Authorization: Bearer $API_TOKEN" "http://brain/x/replies?status=1234567890"
 # media_url (repeatable) makes brain fetch the file itself, only from hosts in MEDIA_URL_HOSTS.
+# X jobs start as "draft" and post only after you approve them on http://web/queue/ (see lanes/x/README.md).
 # A done X job's /status has post_id and post_url; send post_url as the next reply_to to chain posts.
 # X captions over X_MAX_CHARS (default 280, links count 23) get a 400 at /upload.
 ```
