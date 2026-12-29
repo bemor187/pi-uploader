@@ -132,3 +132,26 @@ curl -s -H "Authorization: Bearer $API_TOKEN" http://brain/status/$JOB | jq -r .
 ```
 
 The lane reads the id from X's own reply to the Post click, and falls back to the link in the "Your post was sent" toast. If neither has it, the job is still `done`, `post_id` is `null`, and the lane's response in `detail` carries a `warning`; find the post on the profile before you chain the next one.
+
+
+## Two X accounts: @Beemore187 (default) and @BemorLabs (Premium)
+
+`POST /upload` takes an optional `account` field, only with `platform=x`:
+
+- omitted or `beemore187`: the original behavior, profile `~/uploader-profiles/x`, 280-character limit.
+- `bemorlabs`: a separate persistent profile `~/uploader-profiles/x-bemorlabs`, captions up to 25,000 characters.
+  If that profile is not signed in as @BemorLabs, the job fails with `login required`.
+
+`file` may repeat for 1 to 4 images (jpg, png, webp, gif; a GIF must be alone). Video is rejected.
+Before Post, the lane checks that the whole caption, newlines included, is in the composer.
+
+`POST /x/dryrun` on brain takes `file` (repeatable), `caption`, `account`, `reply_to`, `quote`,
+composes the post and stops before Post. Nothing is queued or posted. It returns `text_verified`,
+`text_chars`, `images` and a screenshot path on the lane Pi.
+
+Sign in @BemorLabs: from a device on the tailnet open
+`http://clapper:8101/login?account=bemorlabs&token=LANE_TOKEN`, sign in to X as @BemorLabs in the
+noVNC window, then open `http://clapper:8101/login/done?token=LANE_TOKEN`.
+Check with the lane's `GET /check-account?account=bemorlabs`.
+
+Brain only sends a non-default account to a lane whose `/health` lists `accounts`.

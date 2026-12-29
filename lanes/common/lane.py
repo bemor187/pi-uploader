@@ -64,6 +64,8 @@ def create_app(
         caption: str = Form(""),
         file: UploadFile | None = File(None),
         extra_file: list[UploadFile] | None = File(None),
+        account: str = Form(""),
+        dry_run: str = Form(""),
     ):
         extra_in = [f for f in (extra_file or []) if f is not None and f.filename]
         if len(extra_in) > max_extra_files:
@@ -92,11 +94,16 @@ def create_app(
                     with path.open("wb") as out:
                         shutil.copyfileobj(extra.file, out, 1 << 20)
                     extras.append(path)
+                kw = {}
                 if extras:
+                    kw["extra"] = extras
                     log.info("job %s: %d extra files", safe_id, len(extras))
-                    result = await upload_fn(video, caption, safe_id, extra=extras)
-                else:
-                    result = await upload_fn(video, caption, safe_id)
+                # Only the X lane knows accounts and compose-only runs; others never get these.
+                if account.strip():
+                    kw["account"] = account
+                if dry_run.strip().lower() in ("1", "true", "yes"):
+                    kw["dry"] = True
+                result = await upload_fn(video, caption, safe_id, **kw)
             except LaneError as e:
                 log.error("job %s failed: %s", safe_id, e)
                 raise HTTPException(500, str(e))

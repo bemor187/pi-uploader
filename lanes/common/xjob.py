@@ -21,7 +21,26 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 FEATURE_IMAGES = "images"
 FEATURE_QUOTE = "quote"
 FEATURE_REPLIES = "replies"
-X_FEATURES = (FEATURE_IMAGES, FEATURE_QUOTE, FEATURE_REPLIES)
+FEATURE_ACCOUNTS = "accounts"  # lane takes an account field and has a separate @BemorLabs profile
+X_FEATURES = (FEATURE_IMAGES, FEATURE_QUOTE, FEATURE_REPLIES, FEATURE_ACCOUNTS)
+
+# X accounts. beemore187 is the default and keeps the original profile and 280 limit.
+DEFAULT_ACCOUNT = "beemore187"
+ACCOUNTS = {
+    "beemore187": {"profile": "x", "handle": "Beemore187", "max_chars": None},
+    "bemorlabs": {"profile": "x-bemorlabs", "handle": "BemorLabs", "max_chars": 25000},
+}
+
+
+def normalize_account(raw) -> str:
+    """Account key for an account field ("" -> default). Raises ValueError when unknown."""
+    # Called directly (tests) the default is FastAPI's Form object, not a string.
+    name = (raw if isinstance(raw, str) else "").strip().lstrip("@").lower()
+    if not name:
+        return DEFAULT_ACCOUNT
+    if name not in ACCOUNTS:
+        raise ValueError(f"account must be one of {', '.join(ACCOUNTS)}")
+    return name
 
 _ID = re.compile(r"^\d{1,25}$")
 _STATUS_IN_URL = re.compile(r"(?:status|statuses)/(\d{1,25})(?:[/?#]|$)")
@@ -71,12 +90,15 @@ def decode_caption(stored: str) -> tuple[str, str, str]:
     return "", "", text
 
 
-def required_features(stored_caption: str, extra_images: int) -> set:
+def required_features(stored_caption: str, extra_images: int, account: str = "") -> set:
     need = set()
     if extra_images:
         need.add(FEATURE_IMAGES)
     if (stored_caption or "").startswith(QUOTE_PREFIX):
         need.add(FEATURE_QUOTE)
+    if account and account != DEFAULT_ACCOUNT:
+        # An older lane ignores the account field and would post as @Beemore187.
+        need.add(FEATURE_ACCOUNTS)
     return need
 
 

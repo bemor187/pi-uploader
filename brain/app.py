@@ -36,10 +36,10 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 
 from brain.pause import should_pause
 from lanes.common.xjob import (
-    REPLY_PREFIX, allowed_hosts, encode_caption, image_set_error, media_url_error,
+    ACCOUNTS, DEFAULT_ACCOUNT, REPLY_PREFIX, allowed_hosts, normalize_account, encode_caption, image_set_error, media_url_error,
     required_features, status_id_of,
 )
-from lanes.common.xtext import caption_error, post_fields
+from lanes.common.xtext import caption_error, long_caption_error, post_fields
 
 log = logging.getLogger("brain")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -93,6 +93,9 @@ def init_db():
                 detail TEXT, created REAL, updated REAL)"""
         )
         cols = {row["name"] for row in con.execute("PRAGMA table_info(jobs)")}
+        if "account" not in cols:
+            # X account for the job: beemore187 (default) or bemorlabs.
+            con.execute("ALTER TABLE jobs ADD COLUMN account TEXT")
         if "extra_media" not in cols:
             # Images 2..4 of a multi-image X post, as a JSON list of paths.
             con.execute("ALTER TABLE jobs ADD COLUMN extra_media TEXT")
@@ -112,6 +115,10 @@ def row_to_dict(r: sqlite3.Row) -> dict:
     d["has_media"] = bool(d.get("media_path")) or bool(extra_paths(d))
     d.pop("media_path", None)
     d.pop("extra_media", None)
+    if d.get("platform") == "x":
+        d["account"] = d.get("account") or DEFAULT_ACCOUNT
+    else:
+        d.pop("account", None)
     if d.get("platform") == "x":
         fields = post_fields(d.get("detail") or "") if d.get("status") == "done" else {}
         d["post_id"] = fields.get("post_id")
@@ -250,7 +257,8 @@ async def run_job(job: dict):
         return
     url = LANES[platform].rstrip("/") + "/run"
     headers = {"Authorization": f"Bearer {LANE_TOKEN}"} if LANE_TOKEN else {}
-    need = required_features(job["caption"] or "", len(extras)) if platform == "x" else set()
+    account = (job.get("account") or DEFAULT_ACCOUNT) if platform == "x" else ""
+    need = required_features(job["caption"] or "", len(extras), account) if platform == "x" else set()
     log.info("dispatching %s -> %s", jid, url)
     try:
         timeout = httpx.Timeout(LANE_TIMEOUT, connect=15)
@@ -271,6 +279,8 @@ async def run_job(job: dict):
                     await notify(jid)
                     return
             data = {"job_id": jid, "caption": job["caption"] or ""}
+            if account and account != DEFAULT_ACCOUNT:
+                data["account"] = account
             with ExitStack() as stack:
                 files = []
                 if media:
@@ -396,6 +406,7 @@ async def upload(
     quote: str = Form(""),
     media_url: list[str] | None = Form(None),
     callback_url: str = Form(""),
+    account: str = Form(""),
 ):
     platforms = [p.strip().lower() for p in platform.split(",") if p.strip()]
     bad = [p for p in platforms if p not in LANES]
@@ -414,10 +425,17 @@ async def upload(
     quote_id = status_id_of(quote) if quote else ""
     if quote and not quote_id:
         raise HTTPException(400, "quote must be a status id or an x.com / twitter.com status URL")
+    try:
+        account = normalize_account(account)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if account != DEFAULT_ACCOUNT and platforms != ["x"]:
+        raise HTTPException(400, "account is only supported for platform=x")
     if "x" in platforms:
         # Checked before anything is saved or queued. X keeps Post disabled for an
         # over-long caption, and that late failure would count toward pausing the lane.
-        too_long = caption_error(caption)
+        limit = ACCOUNTS[account]["max_chars"]
+        too_long = long_caption_error(caption, limit) if limit else caption_error(caption)
         if too_long:
             raise HTTPException(400, too_long)
 
@@ -480,10 +498,11 @@ async def upload(
                 status = "draft" if needs_approval(p) else "queued"
                 con.execute(
                     "INSERT INTO jobs (id, platform, caption, media_path, extra_media, callback_url, "
-                    "status, detail, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    "status, detail, created, updated, account) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (jid, p, final_caption if p == "x" else caption, dest,
                      json.dumps(extra) if extra else None, callback_url or None, status,
-                     "waiting for approval" if status == "draft" else None, now, now),
+                     "waiting for approval" if status == "draft" else None, now, now,
+                     account if p == "x" else None),
                 )
                 ids.append({"job_id": jid, "platform": p, "status": status})
     finally:
@@ -493,6 +512,76 @@ async def upload(
     if len(ids) == 1:
         out["job_id"] = ids[0]["job_id"]
     return out
+
+@app.post("/x/dryrun", dependencies=[Depends(auth)])
+async def x_dryrun(
+    file: list[UploadFile] | None = File(None),
+    caption: str = Form(""),
+    reply_to: str = Form(""),
+    quote: str = Form(""),
+    account: str = Form(""),
+):
+    """Compose an X post (account, images, text) and stop before Post. Nothing is queued or posted."""
+    try:
+        account = normalize_account(account)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if reply_to and quote:
+        raise HTTPException(400, "send reply_to or quote, not both")
+    reply_id = status_id_of(reply_to) if reply_to else ""
+    if reply_to and not reply_id:
+        raise HTTPException(400, "reply_to must be a status id or an x.com / twitter.com status URL")
+    quote_id = status_id_of(quote) if quote else ""
+    if quote and not quote_id:
+        raise HTTPException(400, "quote must be a status id or an x.com / twitter.com status URL")
+    limit = ACCOUNTS[account]["max_chars"]
+    too_long = long_caption_error(caption, limit) if limit else caption_error(caption)
+    if too_long:
+        raise HTTPException(400, too_long)
+    uploads = [f for f in (file or []) if f is not None and f.filename]
+    exts = []
+    for f in uploads:
+        ext = Path(f.filename).suffix.lower()
+        if ext not in IMAGE_EXT:
+            raise HTTPException(400, f"platform x accepts images (jpg, png, webp, gif), not {ext}")
+        exts.append(ext)
+    bad = image_set_error(exts)
+    if bad:
+        raise HTTPException(400, bad)
+    saved: list[Path] = []
+    try:
+        for f, ext in zip(uploads, exts):
+            saved.append(await save_upload(f, ext))
+        data = {"job_id": "dry" + uuid.uuid4().hex[:8], "caption": encode_caption(caption, reply_id, quote_id),
+                "dry_run": "1"}
+        if account != DEFAULT_ACCOUNT:
+            data["account"] = account
+        headers = {"Authorization": f"Bearer {LANE_TOKEN}"} if LANE_TOKEN else {}
+        url = LANES["x"].rstrip("/") + "/run"
+        async with httpx.AsyncClient(timeout=httpx.Timeout(LANE_TIMEOUT, connect=15)) as c:
+            if account != DEFAULT_ACCOUNT:
+                try:
+                    feats = await lane_features(c, "x")
+                except LaneUnreachable as e:
+                    raise HTTPException(502, f"x lane unreachable: {e}")
+                if "accounts" not in feats:
+                    raise HTTPException(501, "the x lane can't do accounts yet; update clapper")
+            with ExitStack() as stack:
+                files = [("file" if i == 0 else "extra_file",
+                          (path.name, stack.enter_context(path.open("rb")), "application/octet-stream"))
+                         for i, path in enumerate(saved)]
+                if files:
+                    r = await c.post(url, headers=headers, data=data, files=files)
+                else:
+                    r = await c.post(url, headers=headers, data=data)
+        if r.status_code == 409:
+            raise HTTPException(409, "x lane busy")
+        if r.status_code != 200:
+            raise HTTPException(502, f"x lane: HTTP {r.status_code}: {r.text[:500]}")
+        return r.json()
+    finally:
+        for path in saved:
+            path.unlink(missing_ok=True)
 
 @app.get("/status/{job_id}", dependencies=[Depends(auth)])
 async def status(job_id: str):

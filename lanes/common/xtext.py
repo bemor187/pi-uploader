@@ -85,6 +85,14 @@ def weighted_length(text: str) -> int:
     return total + _text_weight(text[last:])
 
 
+def long_caption_error(caption: str, limit: int = 25000) -> str | None:
+    """Premium long posts: plain character count, limit 25,000."""
+    count = len(unicodedata.normalize("NFC", caption or ""))
+    if count <= limit:
+        return None
+    return f"X caption is {count} characters; the Premium limit is {limit}. Shorten it."
+
+
 def caption_error(caption: str, limit: int | None = None) -> str | None:
     """Return a clear reason when an X caption is over the limit, else None."""
     limit = max_chars() if limit is None else limit
