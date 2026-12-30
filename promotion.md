@@ -1,6 +1,16 @@
 # promotion.md — pi-uploader
 
-Last reviewed: 2026-12-19 (America/New_York).
+Last reviewed: 2026-12-30 (America/New_York).
+
+## 2026-12-30 — Job-lead collector role for the overseer Pi
+
+**What's new:** A `jobs` role installs a read-only job-lead collector on the overseer Pi. A timer runs jobkit intake at 07:00, 12:00, and 18:00 America/New_York, and a token-protected server on port 8300 lists runs and new leads.
+
+**How we got here:** The collector is a separate system user and `/opt/jobcollector` tree so bootstrap can run on overseer without restarting the AI tasker or Ollama. jobkit is pinned at install. Outputs go to an outbox; `application_log.csv` and `processed_alerts.json` stay owned by the main bot.
+
+**Interesting facts:** LinkedIn exit code 3 stops that step and is not retried in the same run. `/health` is open; every other endpoint needs `JOBS_READ_TOKEN`. The server never serves the resume, standard answers, or env files.
+
+**Hook:** Overseer can gather job leads in the background and leave applying to the main bot.
 
 ## 2026-12-19 — The hub links both games, and a redeploy keeps it that way
 

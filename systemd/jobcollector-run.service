@@ -1,0 +1,23 @@
+[Unit]
+Description=Job-lead collector run (read-only intake)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=jobcollector
+Group=jobcollector
+EnvironmentFile=/etc/jobcollector.env
+WorkingDirectory=/opt/jobcollector
+Environment=PYTHONPATH=/opt/jobcollector
+ExecStart=/usr/bin/python3 -m jobs.runner
+MemoryMax=512M
+Nice=10
+TimeoutStartSec=45min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/jobcollector
+ReadOnlyPaths=/opt/jobcollector
+# Do not restart: a failed run waits for the next timer slot.

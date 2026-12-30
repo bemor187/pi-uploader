@@ -1,0 +1,13 @@
+[Unit]
+Description=Job-lead collector (07:00, 12:00, 18:00 America/New_York)
+
+[Timer]
+OnCalendar=*-*-* 07:00:00 America/New_York
+OnCalendar=*-*-* 12:00:00 America/New_York
+OnCalendar=*-*-* 18:00:00 America/New_York
+RandomizedDelaySec=15min
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

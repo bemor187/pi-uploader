@@ -1,0 +1,25 @@
+[Unit]
+Description=Job-lead collector read server
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=jobcollector
+Group=jobcollector
+EnvironmentFile=/etc/jobcollector.env
+WorkingDirectory=/opt/jobcollector
+# 0.0.0.0 is fine: ufw only admits non-SSH traffic on tailscale0
+ExecStart=/usr/bin/python3 /opt/jobcollector/jobs/server.py
+Restart=always
+RestartSec=5
+MemoryMax=128M
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/jobcollector
+ReadOnlyPaths=/opt/jobcollector
+
+[Install]
+WantedBy=multi-user.target
