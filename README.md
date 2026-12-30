@@ -14,6 +14,7 @@ Once brain accepts the job, nothing else needs to stay on. Around it sit a stati
 | clapper | Pi 4 4GB | Playwright Chromium → x.com | `uploader-lane-x` | 8101 |
 | web | Pi 5 4GB | nginx static host: HTML games + files | `nginx` | 80 |
 | overseer | Pi 5 4GB | AI tasker (Ollama router) + cluster monitor/alerts | `overseer`, `ollama` | 8200 (11434 localhost only) |
+| overseer | Pi 5 4GB | Job-lead collector (read-only jobkit intake) | `jobcollector`, `jobcollector-run.timer` | 8300 |
 
 Every Pi runs Raspberry Pi OS Lite 64-bit, and each one's Tailscale hostname is its role name.
 
@@ -187,6 +188,56 @@ and run `sudo systemctl restart overseer`. `garlic` is GarlicLLM on the PS4 (Ope
 - When TikTok or Instagram fails two flow steps in a row, brain pauses that lane (jobs stay queued). Overseer classifies the failure on the local models first (Ollama, then garlic, then the MSI), then asks garlic, Gemini Flash, Groq, an OpenRouter `:free` model, and DeepSeek, in that order, for a corrected `tiktok_flow.json` or `insta_flow.json`. It dry-runs the patch on the lane, stopping before Post or Share, and opens a pull request. It does not merge and it does not post. After a merge it runs `update.sh` on that lane and resumes the lane only when `update.sh` exits 0. A failed update leaves the lane paused. A login failure is not repaired this way. Claude is not called. Every action is logged and sent to ntfy. `GET /repairs` shows the log.
 - `GET /fleet` (TASK_TOKEN) returns every Pi's latest OS snapshot. `POST /fleet/<host>/<action>` runs one fixed action: `status`, `logs` (`?lines=`), `check`, `restart` (that Pi's role units), `update` (`update.sh`), `reboot`.
   There is no free-form command. `restart`, `update` and `reboot` are refused on overseer itself.
+
+## 4d. Job-lead collector (on overseer)
+
+A lightweight collector that runs **on the overseer Pi** beside the AI tasker. It does not use Ollama, does not bind :8200, and does not restart `overseer` or `ollama`. Three times a day (07:00, 12:00, 18:00 America/New_York, plus a random delay) it runs jobkit's read-only intake tools, writes leads to an outbox, and serves them on :8300. It never applies, never writes `application_log.csv` or `processed_alerts.json`, and never scores beyond jobkit's `bulk_triage` prefilter.
+
+```bash
+# On the overseer Pi, after overseer itself is already set up:
+curl -fsSL https://raw.githubusercontent.com/bemor187/pi-uploader/main/scripts/bootstrap.sh | sudo bash -s jobs
+```
+
+Re-running the line is safe: it refreshes collector code and the pinned jobkit clone, and it leaves `/etc/jobcollector.env` and the workspace alone. After merge, that curl uses `main`. Before merge, check out the PR branch on overseer and run `sudo ~/pi-uploader/scripts/setup.sh jobs`. Do not run `update.sh` on overseer just to install this role if that Pi is holding unmerged overseer files.
+
+1. Copy your jobkit workspace onto the Pi (mode 700, owned by `jobcollector`). From the machine that holds the workspace:
+
+```bash
+sudo rsync -a --chmod=D700,F600 /path/to/job-search/ bemor@overseer:/tmp/job-search/
+ssh bemor@overseer 'sudo rsync -a /tmp/job-search/ /var/lib/jobcollector/job-search/ && sudo chown -R jobcollector:jobcollector /var/lib/jobcollector && sudo chmod 700 /var/lib/jobcollector /var/lib/jobcollector/job-search && sudo rm -rf /tmp/job-search'
+```
+
+The workspace must already be a finished jobkit setup (`.jobbot-root`, confirmed profile, `application_log.csv`). The collector reads that log for dedup and never writes it.
+
+2. Gmail read-only access. Pick one mode and put the values in `/etc/jobcollector.env` (mode 600). Do not commit them.
+
+- **IMAP:** Google Account → Security → App passwords. Set `GMAIL_MODE=imap`, `GMAIL_IMAP_USER`, `GMAIL_IMAP_APP_PASSWORD`. The collector uses `SELECT` readonly and `BODY.PEEK[]`, so messages stay unread.
+- **Gmail API:** create an OAuth client, grant only `https://www.googleapis.com/auth/gmail.readonly`, and store `GMAIL_MODE=api`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`.
+
+Leave `GMAIL_MODE=off` to skip mail and still scan ATS boards and LinkedIn guest listings.
+
+3. Edit the env file and restart only the collector:
+
+```bash
+sudo nano /etc/jobcollector.env
+sudo systemctl restart jobcollector
+```
+
+4. Verify over Tailscale (from any tailnet machine):
+
+```bash
+curl -fsS http://overseer:8300/health
+# {"ok": true, "role": "jobs"}
+
+TOKEN=$(ssh bemor@overseer 'sudo grep -m1 ^JOBS_READ_TOKEN= /etc/jobcollector.env | cut -d= -f2-')
+curl -fsS -H "Authorization: Bearer $TOKEN" http://overseer:8300/runs
+curl -fsS -H "Authorization: Bearer $TOKEN" "http://overseer:8300/leads"
+curl -fsS -H "Authorization: Bearer $TOKEN" "http://overseer:8300/leads?since=2026-12-30T00:00:00Z"
+# without the token, /runs and /leads return 401
+curl -s -o /dev/null -w '%{http_code}\n' http://overseer:8300/leads
+```
+
+A first collection can be started by hand with `sudo systemctl start jobcollector-run.service`. `GET /runs` shows each step's status and exit code. LinkedIn exit code 3 means rate limited: that step stops and is not retried in the same run. The server never serves the resume, standard answers, credentials, or env contents.
 
 ### e-paper status screen (optional)
 

@@ -6,3 +6,6 @@ overseer/vendor/
 # fleet private key. It lives only in ~bemor/.ssh on overseer.
 overseer_fleet
 overseer_fleet.pub
+# collector secrets and private workspace copies
+jobcollector.env
+/var/lib/jobcollector/

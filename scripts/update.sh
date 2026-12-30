@@ -32,6 +32,11 @@ fi
 for u in uploader-brain uploader-lane@tiktok uploader-lane@insta uploader-lane@clapper uploader-lane-x overseer overseer-epaper; do
   if systemctl is-enabled "$u" >/dev/null 2>&1; then systemctl restart "$u" && echo "restarted $u"; fi
 done
+# jobs collector on overseer: refresh code and units; never restart overseer/ollama from this block
+if systemctl is-enabled jobcollector >/dev/null 2>&1 || [[ -d /opt/jobcollector ]]; then
+  "$SRC/scripts/setup-jobs.sh"
+  echo "refreshed jobcollector"
+fi
 # web: redeploy the hub + refresh the nginx site config (games/, files/ and a custom index.html are untouched)
 if [[ -L /etc/nginx/sites-enabled/web ]]; then
   RUN_USER="$U" /opt/uploader/scripts/web-hub.sh   # hub site, token includes, hive feed

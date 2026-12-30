@@ -2,7 +2,7 @@
 # One-shot setup for a Pi in the uploader cluster.
 #   scp -r pi-uploader <user>@<pi>.local:~
 #   ssh <user>@<pi>.local
-#   cd pi-uploader && sudo ./scripts/setup.sh brain|tiktok|insta|clapper|web|overseer
+#   cd pi-uploader && sudo ./scripts/setup.sh brain|tiktok|insta|clapper|web|overseer|jobs
 #
 # Tokens: on brain, leave them unset and the script generates both and prints them.
 # On the lanes, pass the same LANE_TOKEN:  sudo LANE_TOKEN=xxxx ./scripts/setup.sh tiktok
@@ -11,9 +11,14 @@
 set -euo pipefail
 
 ROLE="${1:-}"
-ROLES="brain|tiktok|insta|clapper|web|overseer"
-case "$ROLE" in brain|tiktok|insta|clapper|web|overseer) ;; *) echo "usage: sudo $0 $ROLES"; exit 1;; esac
+ROLES="brain|tiktok|insta|clapper|web|overseer|jobs"
+case "$ROLE" in brain|tiktok|insta|clapper|web|overseer|jobs) ;; *) echo "usage: sudo $0 $ROLES"; exit 1;; esac
 [[ $EUID -eq 0 ]] || { echo "run with sudo"; exit 1; }
+# jobs is an add-on for the overseer Pi: skip OS upgrade, Tailscale hostname, /opt/uploader,
+# /etc/uploader.env, overseer.service, ollama, and the nightly backup rewrite.
+if [[ $ROLE == jobs ]]; then
+  exec "$(cd "$(dirname "$0")" && pwd)/setup-jobs.sh"
+fi
 RUN_USER="${SUDO_USER:-$(logname)}"
 RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
