@@ -10,7 +10,9 @@ and fall back to the data-testid strings below. On failure a screenshot is saved
 to ~/uploader-work/debug/<job>.png.
 """
 import asyncio
+import contextvars
 import os
+import unicodedata
 import re
 import time
 from pathlib import Path
@@ -23,10 +25,10 @@ from lanes.common.browser import add_login_routes, browser_page, dismiss_popups,
 from lanes.common.flow import load_flow, selector, validate_flow_patch
 from lanes.common.lane import DEBUG_DIR, LaneError, create_app
 from lanes.common.xjob import (
-    REPLY_PREFIX, X_FEATURES, MAX_IMAGES, decode_caption, image_set_error, parse_tweet_detail,
+    ACCOUNTS, DEFAULT_ACCOUNT, REPLY_PREFIX, X_FEATURES, MAX_IMAGES, normalize_account, decode_caption, image_set_error, parse_tweet_detail,
     quote_attached, status_id_of,
 )
-from lanes.common.xtext import caption_error, parse_create_tweet, parse_status_href, post_url
+from lanes.common.xtext import caption_error, long_caption_error, parse_create_tweet, parse_status_href, post_url
 
 FLOW = load_flow(Path(__file__).with_name("x_flow.json"))
 COMPOSE_URL = "https://x.com/compose/post"
@@ -34,6 +36,18 @@ HOME_URL = "https://x.com/home"
 LOGIN_URL = "https://x.com/i/flow/login"
 LOGIN_HINT = "not logged in to X; open http://clapper:8101/login?token=LANE_TOKEN to log in"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+BEMORLABS_LOGIN_HINT = ("login required: the @BemorLabs browser profile is not logged in to X; "
+                        "open http://clapper:8101/login?account=bemorlabs&token=LANE_TOKEN to log in")
+# Per-job account settings, so the shared composer helpers keep their old signatures.
+_ACCOUNT: contextvars.ContextVar = contextvars.ContextVar("x_account", default=DEFAULT_ACCOUNT)
+
+
+def _acct() -> dict:
+    return ACCOUNTS[_ACCOUNT.get()]
+
+
+def _login_hint() -> str:
+    return BEMORLABS_LOGIN_HINT if _ACCOUNT.get() != DEFAULT_ACCOUNT else LOGIN_HINT
 
 _COMPOSER_DEFAULT = 'div[data-testid="tweetTextarea_0"]'
 _FILE_DEFAULT = 'input[data-testid="fileInput"]'
@@ -89,6 +103,69 @@ async def _logged_in(page, marker: str) -> bool:
     return await page.locator(marker).count() > 0
 
 
+_PROFILE_LINK = 'a[data-testid="AppTabBar_Profile_Link"]'
+
+
+async def _signed_in_handle(page) -> str:
+    """The handle of the account this profile is signed in as, "" when it can't be read."""
+    link = page.locator(_PROFILE_LINK)
+    try:
+        await link.first.wait_for(state="attached", timeout=10_000)
+        href = await link.first.get_attribute("href") or ""
+    except Exception:
+        return ""
+    return href.strip("/").split("/")[0].split("?")[0]
+
+
+async def _require_account(page):
+    """For a non-default account, make sure the profile is signed in as that account."""
+    if _ACCOUNT.get() == DEFAULT_ACCOUNT:
+        return
+    want = _acct()["handle"]
+    got = await _signed_in_handle(page)
+    if not got:
+        raise LaneError(f"login required: could not confirm the @{want} profile is signed in")
+    if got.lower() != want.lower():
+        raise LaneError(f"login required: the @{want} profile is signed in as @{got}, not @{want}")
+
+
+def _norm_text(text: str) -> str:
+    text = unicodedata.normalize("NFC", text or "").replace("\u00a0", " ")
+    lines = [line.rstrip() for line in text.replace("\r\n", "\n").split("\n")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
+async def _composer_text(box) -> str:
+    try:
+        return await box.evaluate(
+            """el => {
+                const blocks = el.querySelectorAll('[data-block="true"]');
+                if (blocks.length) return Array.from(blocks).map(b => b.textContent.replace(/\u200b/g, '')).join('\n');
+                return el.innerText;
+            }"""
+        )
+    except Exception:
+        return await box.inner_text()
+
+
+async def _verify_text(page, box, text: str) -> str:
+    """Make sure the whole caption is in the composer before Post. Returns the composer text."""
+    want = _norm_text(text)
+    got = ""
+    for _ in range(10):
+        got = _norm_text(await _composer_text(box))
+        if got == want or (not want and got == ""):
+            return got
+        await asyncio.sleep(0.5)
+    raise LaneError(
+        f"composer text does not match the caption ({len(got)} of {len(want)} characters landed); not posting"
+    )
+
+
 async def _save_evidence(page, job_id: str):
     try:
         await page.screenshot(path=str(DEBUG_DIR / f"{job_id}.png"), full_page=True)
@@ -105,7 +182,8 @@ async def _open_composer(page, reply_url: str | None, composer_sel: str, logged_
     await page.goto(reply_url or COMPOSE_URL, wait_until="domcontentloaded")
     await dismiss_popups(page)
     if not await _logged_in(page, logged_in_sel):
-        raise LaneError(LOGIN_HINT)
+        raise LaneError(_login_hint())
+    await _require_account(page)
     box = page.locator(composer_sel).first
     try:
         await box.wait_for(state="visible", timeout=20_000)
@@ -128,7 +206,8 @@ async def _open_quote(page, quote_id: str, sels: dict):
     await page.goto(_status_url(quote_id), wait_until="domcontentloaded")
     await dismiss_popups(page)
     if not await _logged_in(page, sels["logged_in"]):
-        raise LaneError(LOGIN_HINT)
+        raise LaneError(_login_hint())
+    await _require_account(page)
     # The post itself, not a parent above it: its own timestamp links to its own id.
     article = page.locator(_ARTICLE).filter(has=page.locator(f'a[href$="/status/{quote_id}"] time')).first
     try:
@@ -199,6 +278,51 @@ async def _fill(page, box, text: str):
     await page.keyboard.press("Backspace")
     if text:
         await type_caption(page, text)
+
+
+def _ends_with_suggestion_token(text: str) -> bool:
+    """True when the caption ends in a hashtag or mention, which leaves X's suggestion list open."""
+    tail = (text or "").rstrip()
+    if not tail:
+        return False
+    token = tail.split()[-1]
+    return len(token) > 1 and token[0] in "#@"
+
+
+async def _suggestion_open(page) -> bool:
+    lists = page.locator('[role="listbox"]')
+    try:
+        count = await lists.count()
+    except Exception:
+        return False
+    for i in range(count):
+        try:
+            if await lists.nth(i).is_visible():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _dismiss_suggestions(page, text: str = ""):
+    """Close X's hashtag or mention suggestion list before clicking Post.
+
+    Debug snapshots from the failed Dec 24 jobs show role=listbox still open,
+    with the trailing hashtag selected. The Post click then does not publish.
+    Escape closes that list when it is open. Do not press Escape otherwise:
+    with no list open, Escape closes the composer and throws the post away.
+    Home moves the caret off the trailing token and does not close the composer.
+    """
+    opened = await _suggestion_open(page)
+    if opened:
+        await page.keyboard.press("Escape")
+        await asyncio.sleep(0.4)
+    if await _suggestion_open(page) or _ends_with_suggestion_token(text):
+        await page.keyboard.press("Home")
+        await asyncio.sleep(0.3)
+    if await _suggestion_open(page):
+        await page.keyboard.press("Escape")
+        await asyncio.sleep(0.3)
 
 
 async def _click_post(page, post_sel: str):
@@ -286,7 +410,21 @@ def _images(media: Path, extra: list[Path] | None) -> list[Path]:
 
 
 async def upload(media: Path, caption: str, job_id: str, *, extra: list[Path] | None = None,
-                 dry: bool = False, flow: dict | None = None) -> dict:
+                 dry: bool = False, flow: dict | None = None, account: str = "") -> dict:
+    try:
+        account = normalize_account(account)
+    except ValueError as e:
+        raise LaneError(str(e))
+    token = _ACCOUNT.set(account)
+    try:
+        return await _upload(media, caption, job_id, extra=extra, dry=dry, flow=flow)
+    finally:
+        _ACCOUNT.reset(token)
+
+
+async def _upload(media: Path, caption: str, job_id: str, *, extra: list[Path] | None = None,
+                  dry: bool = False, flow: dict | None = None) -> dict:
+    account = _ACCOUNT.get()
     flow = _use_flow(flow)
     composer_sel = selector(flow, "composer", _COMPOSER_DEFAULT)
     file_sel = selector(flow, "file_input", _FILE_DEFAULT)
@@ -306,11 +444,12 @@ async def upload(media: Path, caption: str, job_id: str, *, extra: list[Path] | 
     images = _images(media, extra)
     if not text.strip() and not images:
         raise LaneError("X post needs text or an image")
-    too_long = caption_error(text)
+    limit = _acct()["max_chars"]
+    too_long = long_caption_error(text, limit) if limit else caption_error(text)
     if too_long:
         # Not a flow error: X would keep Post disabled, and this must not pause the lane.
         raise LaneError(too_long)
-    async with browser_page("x") as page:
+    async with browser_page(_acct()["profile"]) as page:
         try:
             if quote_id:
                 box = await _open_quote(page, quote_id, {
@@ -324,17 +463,28 @@ async def upload(media: Path, caption: str, job_id: str, *, extra: list[Path] | 
             # Attach before typing. X re-renders the composer when a photo lands
             # and will drop text that was already in the box.
             if images:
+                await box.click()
                 await _attach(page, file_sel, attach_sel, images)
                 box = page.locator(composer_sel).first
             await _fill(page, box, text)
+            await _dismiss_suggestions(page, text)
+            landed = await _verify_text(page, box, text)
             if dry:
+                shot = DEBUG_DIR / f"{job_id}-dry.png"
+                try:
+                    await page.screenshot(path=str(shot))
+                except Exception:
+                    pass
                 return {"ok": True, "dry_run": True, "stopped_before": "post", "url": page.url,
-                        "reply": bool(reply_url), "quote": bool(quote_id), "images": len(images)}
+                        "account": account, "text_verified": True, "text_chars": len(landed),
+                        "reply": bool(reply_url), "quote": bool(quote_id), "images": len(images),
+                        "screenshot": str(shot)}
             status_id, screen_name, sent = await _publish(page, post_sel)
             result = {
                 "detail": "posted to X",
                 "status_id": status_id,
                 "url": post_url(status_id, screen_name),
+                "account": account,
                 "reply_to": reply_url or "",
                 "quote": _status_url(quote_id) if quote_id else "",
                 "images": len(images),
@@ -352,8 +502,17 @@ async def upload(media: Path, caption: str, job_id: str, *, extra: list[Path] | 
             raise
 
 
-async def check() -> dict:
-    async with browser_page("x") as page:
+async def check(account: str = "") -> dict:
+    account = normalize_account(account)
+    token = _ACCOUNT.set(account)
+    try:
+        return await _check(account)
+    finally:
+        _ACCOUNT.reset(token)
+
+
+async def _check(account: str) -> dict:
+    async with browser_page(_acct()["profile"]) as page:
         await page.goto(HOME_URL, wait_until="domcontentloaded")
         try:
             await page.locator(_LOGGED_IN_DEFAULT).first.wait_for(state="visible", timeout=20_000)
@@ -361,7 +520,12 @@ async def check() -> dict:
             pass
         shot = DEBUG_DIR / "x-check.png"
         await page.screenshot(path=str(shot))
-        return {"logged_in": await _logged_in(page, _LOGGED_IN_DEFAULT), "url": page.url, "screenshot": str(shot)}
+        logged = await _logged_in(page, _LOGGED_IN_DEFAULT)
+        handle = await _signed_in_handle(page) if logged else ""
+        out = {"account": account, "logged_in": logged, "handle": handle, "url": page.url, "screenshot": str(shot)}
+        if account != DEFAULT_ACCOUNT and not (logged and handle.lower() == _acct()["handle"].lower()):
+            out["error"] = "login required"
+        return out
 
 
 async def dry_run(flow_override: dict | None = None) -> dict:
@@ -390,7 +554,7 @@ async def read_replies(status: str, limit: int = 50, scrolls: int = 8) -> dict:
         page.on("response", keep)
         await page.goto(_status_url(sid), wait_until="domcontentloaded")
         if not await _logged_in(page, _LOGGED_IN_DEFAULT):
-            raise LaneError(LOGIN_HINT)
+            raise LaneError(_login_hint())
         try:
             await page.locator(_ARTICLE).first.wait_for(state="visible", timeout=20_000)
         except PwTimeout:
@@ -420,7 +584,18 @@ async def read_replies(status: str, limit: int = 50, scrolls: int = 8) -> dict:
 
 
 app = create_app("x", upload, check, dry_run, features=X_FEATURES, max_extra_files=MAX_IMAGES - 1)
-add_login_routes(app, "x", LOGIN_URL)
+add_login_routes(app, "x", LOGIN_URL, profiles={k: v["profile"] for k, v in ACCOUNTS.items()})
+
+
+@app.get("/check-account", dependencies=[Depends(app.state.auth)])
+async def check_account(account: str = ""):
+    if app.state.lock.locked():
+        raise HTTPException(409, "busy")
+    async with app.state.lock:
+        try:
+            return await check(account)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
 
 @app.get("/replies", dependencies=[Depends(app.state.auth)])

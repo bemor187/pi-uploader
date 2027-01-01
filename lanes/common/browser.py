@@ -126,8 +126,9 @@ LOGIN_DISPLAY = os.environ.get("LOGIN_DISPLAY", ":42")  # xvfb-run -a uses :99+
 class LoginSession:
     """Headful Chromium on Xvfb, viewable/controllable from a browser via noVNC."""
 
-    def __init__(self, platform: str, url: str):
+    def __init__(self, platform: str, url: str, profile: str | None = None):
         self.platform, self.url = platform, url
+        self.profile = profile or platform  # profile dir; differs from platform for a second X account
         self.procs, self.pw, self.ctx, self.timer = [], None, None, None
 
     async def _spawn(self, *cmd):
@@ -142,9 +143,9 @@ class LoginSession:
                           "-localhost", "-rfbport", "5900", "-quiet")
         await asyncio.sleep(1)
         await self._spawn("websockify", "--web", NOVNC_WEB, str(NOVNC_PORT), "localhost:5900")
-        (PROFILE_ROOT / self.platform).mkdir(parents=True, exist_ok=True)
+        (PROFILE_ROOT / self.profile).mkdir(parents=True, exist_ok=True)
         self.pw = await async_playwright().start()
-        kwargs = _launch_kwargs(self.platform, headless=False)
+        kwargs = _launch_kwargs(self.profile, headless=False)
         kwargs["env"] = {**os.environ, "DISPLAY": LOGIN_DISPLAY}
         self.ctx = await self.pw.chromium.launch_persistent_context(**kwargs)
         page = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
@@ -175,7 +176,7 @@ class LoginSession:
         self.procs.clear()
 
 
-def add_login_routes(app, platform: str, login_url: str):
+def add_login_routes(app, platform: str, login_url: str, profiles: dict | None = None):
     """GET /login?token=..  -> start session, redirect to noVNC.  GET /login/done?token=.. -> stop."""
     from fastapi import HTTPException, Request
     from fastapi.responses import HTMLResponse, RedirectResponse
@@ -199,13 +200,19 @@ def add_login_routes(app, platform: str, login_url: str):
                 lock.release()
 
     @app.get("/login")
-    async def login(request: Request, token: str = ""):
+    async def login(request: Request, token: str = "", account: str = ""):
         check(request, token)
+        profile = platform
+        if profiles is not None:
+            key = account.strip().lstrip("@").lower() or next(iter(profiles))
+            if key not in profiles:
+                raise HTTPException(400, f"account must be one of {', '.join(profiles)}")
+            profile = profiles[key]
         if state["session"] is None:
             if lock.locked():
                 raise HTTPException(409, "an upload is running; try again in a minute")
             await lock.acquire()  # no uploads while the profile is open for login
-            s = LoginSession(platform, login_url)
+            s = LoginSession(platform, login_url, profile)
             try:
                 await s.start(finish)
             except Exception as e:
