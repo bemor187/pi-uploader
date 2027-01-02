@@ -9,6 +9,25 @@
 # It stops this Pi's services, puts the files back (tokens, logins, calibration, data), fixes
 # ownership and restarts. Use --force to restore a backup taken on a different host name.
 set -euo pipefail
+
+# Read the archive listing into a variable first, so grep exiting on the first match
+# cannot kill tar with SIGPIPE and turn a bad archive into a passing pipeline.
+check_archive() {
+  local file="$1" listing
+  listing=$(tar -tzf "$file") || { echo "backup is damaged"; exit 1; }
+  if grep -qE '^(\./?|/)$|(^|/)\.\.(/|$)|^/' <<<"$listing"; then
+    echo "backup contains a root or '..' entry; refusing to restore it"; exit 1
+  fi
+}
+
+# --check-only <file>: run only the read-only archive checks and exit, as a normal user.
+if [[ "${1:-}" == --check-only ]]; then
+  FILE="${2:?usage: restore.sh --check-only <backup.tgz>}"
+  [[ -f "$FILE" ]] || { echo "no such file: $FILE"; exit 1; }
+  check_archive "$FILE"
+  exit 0
+fi
+
 [[ $EUID -eq 0 ]] || { echo "run with sudo"; exit 1; }
 FILE="${1:?usage: sudo restore.sh <backup.tgz> [--force]}"
 [[ -f "$FILE" ]] || { echo "no such file: $FILE"; exit 1; }
@@ -18,10 +37,7 @@ if [[ "$SRC_HOST" != "$HOST" && "${2:-}" != --force ]]; then
   echo "backup is from '$SRC_HOST' but this Pi is '$HOST'. Re-run with --force if that's intended."; exit 1
 fi
 U="${SUDO_USER:-$(getent passwd 1000 | cut -d: -f1)}"
-tar -tzf "$FILE" >/dev/null || { echo "backup is damaged"; exit 1; }
-if tar -tzf "$FILE" | grep -qE '^(\./?|/)$|(^|/)\.\.(/|$)'; then
-  echo "backup contains a root or '..' entry; refusing to restore it"; exit 1
-fi
+check_archive "$FILE"
 
 units=(uploader-brain uploader-lane@tiktok uploader-lane@insta uploader-lane@clapper overseer nginx)
 active=()
